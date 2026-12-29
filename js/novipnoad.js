@@ -5,8 +5,8 @@
 import {dual, http, httpFull} from "../lib/dual.js";
 
 const HOSTS = [
-    "https://www.novipnoad.cc",
     "https://www.novipnoad.uk",
+    "https://www.novipnoad.cc",
     "https://www.novipnoad.net",
     "https://www.novipnoad.us",
     "https://www.novipnoad.xyz",
@@ -55,23 +55,71 @@ function attr(tag, name) {
 function isChallenge(html) {
     return /Just a moment|cf-mitigated|challenges\.cloudflare\.com|Attention Required/i.test(html || "");
 }
+const PROFILES = [
+    {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Sec-Ch-Ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+     "Sec-Ch-Ua-Mobile": "?0", "Sec-Ch-Ua-Platform": '"Windows"', "Sec-Fetch-Dest": "document",
+     "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "same-origin", "Upgrade-Insecure-Requests": "1"},
+    {"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36",
+     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+     "Accept-Language": "zh-CN,zh;q=0.9", "Sec-Ch-Ua-Mobile": "?1", "Sec-Ch-Ua-Platform": '"Android"',
+     "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Upgrade-Insecure-Requests": "1"},
+    {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1",
+     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+     "Accept-Language": "zh-CN,zh-Hans;q=0.9"}
+];
+const cookieJar = {};
+function saveCookies(host, headers) {
+    try {
+        let sc = headers && (headers["set-cookie"] || headers["Set-Cookie"]);
+        if (!sc) return;
+        if (!Array.isArray(sc)) sc = [sc];
+        const jar = cookieJar[host] || (cookieJar[host] = {});
+        sc.forEach(c => { const m = /^\s*([^=;]+)=([^;]*)/.exec(String(c)); if (m) jar[m[1]] = m[2]; });
+    } catch (e) {}
+}
+function cookieHeader(host) {
+    const jar = cookieJar[host] || {};
+    return Object.keys(jar).map(k => k + "=" + jar[k]).join("; ");
+}
+function preview(html) {
+    const t = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html || "");
+    return "len=" + (html || "").length + " title=" + decode(t ? t[1].replace(/<[^>]+>/g, "") : "").slice(0, 60);
+}
 async function fetchPage(path, validator) {
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS;
     const errs = [];
-    for (const host of hosts) {
-        try {
-            const r = await httpFull(host + path, {
-                headers: {"User-Agent": UA, "Referer": host + "/",
-                    "Accept": "text/html,application/xhtml+xml", "Accept-Language": "zh-CN,zh;q=0.9"},
-                timeout: 15000
-            });
-            const html = r.content || "";
-            if (r.code >= 400) throw new Error(host + " HTTP " + r.code + (isChallenge(html) ? " Cloudflare验证" : ""));
-            if (isChallenge(html)) throw new Error(host + " Cloudflare验证页");
-            if (validator && !validator(html)) throw new Error(host + " 页面无效 len=" + html.length);
-            goodHost = host;
-            return {host, html};
-        } catch (e) { errs.push(String(e && e.message || e)); }
+    for (let hi = 0; hi < hosts.length; hi++) {
+        const host = hosts[hi];
+        const profiles = hi === 0 ? PROFILES : [PROFILES[0]];
+        for (const prof of profiles) {
+            try {
+                let url = host + path, r = null, html = "";
+                for (let hop = 0; hop < 4; hop++) {
+                    const headers = Object.assign({}, prof, {"Referer": host + "/"});
+                    const ck = cookieHeader(host);
+                    if (ck) headers["Cookie"] = ck;
+                    r = await httpFull(url, {headers, timeout: 8000});
+                    saveCookies(host, r.headers);
+                    html = r.content || "";
+                    const loc = r.headers && (r.headers.location || r.headers.Location);
+                    if (r.code >= 300 && r.code < 400 && loc) {
+                        url = /^https?:\/\//i.test(loc) ? loc : host + (loc.startsWith("/") ? loc : "/" + loc);
+                        continue;
+                    }
+                    break;
+                }
+                const tag = host.replace("https://www.", "");
+                if (r.code >= 400) throw new Error(tag + " HTTP" + r.code + (isChallenge(html) ? " CF验证 " : " ") + preview(html));
+                if (isChallenge(html)) throw new Error(tag + " CF验证页 " + preview(html));
+                if (validator && !validator(html)) throw new Error(tag + " 无列表 " + preview(html));
+                goodHost = host;
+                return {host, html};
+            } catch (e) {
+                const m = String(e && e.message || e);
+                if (!errs.includes(m)) errs.push(m);
+            }
+        }
     }
     throw new Error(errs.join("; "));
 }
@@ -104,6 +152,23 @@ function parseList(html, host) {
         const remarkM = /【([^】]*(?:集全|完结|更新|1080P|中字)[^】]*)】\s*$/.exec(title);
         out.push({vod_id: idm[1], vod_name: title, vod_pic: picUrl(pic, host),
             vod_remarks: remarkM ? remarkM[1] : ""});
+    }
+    if (!out.length) {
+        const re = /<a\s[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+        let m;
+        while ((m = re.exec(String(html || "")))) {
+            const href = decode(m[1] || m[2] || m[3] || "");
+            const idm = /(\/[a-z]+\/(?:[a-z]+\/)?\d+\.html)/i.exec(href);
+            if (!idm || seen[idm[1]]) continue;
+            const win = String(html).slice(Math.max(0, m.index - 500), m.index + 1500);
+            const img = /<img\s[^>]*>/i.exec(win);
+            const pic = img ? (attr(img[0], "data-original") || attr(img[0], "src")) : "";
+            let title = attr(m[0], "title") || decode((m[4] || "").replace(/<[^>]+>/g, ""));
+            if (!title) { const h3 = /<h3[^>]*>([\s\S]*?)<\/h3>/i.exec(win); if (h3) title = decode(h3[1].replace(/<[^>]+>/g, "")); }
+            if (!title) continue;
+            seen[idm[1]] = 1;
+            out.push({vod_id: idm[1], vod_name: title, vod_pic: picUrl(pic, host), vod_remarks: ""});
+        }
     }
     return out;
 }
@@ -138,7 +203,7 @@ const logic = {
         const orderby = ext.orderby || "date";
         let cat = String(tid || "tv");
         if (cat === "tv" && ext.sub) cat = "tv/" + ext.sub;
-        const path = "/" + cat + (pg > 1 ? "/page/" + pg : "") + "/?orderby=" + orderby;
+        const path = "/" + cat + "/page/" + pg + "/?orderby=" + orderby;
         try {
             const r = await fetchPage(path, h => parseList(h, "").length > 0);
             const list = parseList(r.html, r.host);
