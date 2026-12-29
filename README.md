@@ -5,7 +5,7 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@cdec7462ea08db7eca93b47ab50cf351e979da8a/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@96d4ea9f5f42579cdf70424bd8df0baa5fcfe527/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
@@ -17,6 +17,8 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ## 源列表（4 个，更新于 2026-12-29）
 
 加载顺序：IFN影视第一，NO视频第二，厂长资源第三，苹果影视第四（新源默认优先显示）。
+
+播放预算规矩（2026-12-29 用户定）：所有源 playerContent 总预算 10 秒封顶，失败快速返回提示切其它线路、无其它线路换源（壳点播无自动换源字段，靠快速失败+备用线路实现）。IFN 登录/令牌各≤4s+预登录缓存 token；NO视频直解重试总预算 10s；苹果/厂长播放 deadline 封顶、备用线路保留。
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
