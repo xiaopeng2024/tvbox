@@ -1,5 +1,6 @@
-// NO视频 novipnoad TVBox JS 源 v2（2026-12-29 改名 novipnoad2.js 破壳按 key/路径缓存旧 JS：
-// 真机换新 pin 后播放地址仍显示旧集 id Mlftn-...，故换文件名+key 强制重拉）
+// NO视频 novipnoad TVBox JS 源 v3（2026-12-29：真机清数据换 pin 后仍 Mlftn-...，
+// 非缓存。详情强制 cc 域名优先（分类成功锁定的 goodHost 可能是 uk，uk 详情
+// 形态与用户抓的 cc 源码不一致），集 id mode 改 M3 + 集名/备注带 v3 证明新 JS）
 // 仅依赖 lib/dual.js 既有的 {dual, http, httpFull, isLegacy}，不修改 dual.js / aptv.js。
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
@@ -296,8 +297,19 @@ async function requestOnce(host, path, prof, deadline) {
     return {r: r || {code: 0, headers: {}, content: ""}, html: html};
 }
 
-async function fetchPage(path, validator) {
-    const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS.slice();
+async function fetchPage(path, validator, preferCc) {
+    // preferCc（详情页）：用户抓的成功链全在 cc（www/player.novipnoad.cc，
+    // data-vid=ftn- 无引号、playInfo 只有 pkey）。分类先成功会把 goodHost
+    // 锁到 uk 等镜像，详情若先走 uk，markup/vid 形态可能与 cc 不一致
+    // （真机集 id 出现 Mlftn-...），故详情强制 cc 第一、其余镜像兜底。
+    let hosts;
+    if (preferCc) {
+        hosts = [HOSTS[0]];
+        if (goodHost && goodHost !== HOSTS[0]) hosts.push(goodHost);
+        HOSTS.forEach(h => { if (hosts.indexOf(h) < 0) hosts.push(h); });
+    } else {
+        hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS.slice();
+    }
     const errs = [];
     const deadline = Date.now() + 10000;
 
@@ -614,9 +626,12 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const v = normalizeVid(epVid);
         if (!v || seen[v]) return;
         seen[v] = 1;
-        const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
+        let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        const mode = isSingle ? "S" : "M";
+        // v3：多集 mode 改 M3、集名带 ·v3，真机截图即可证明跑的是新 JS
+        // （播放地址应显示 M3ftn-...；若仍 Mlftn- 就是配置没加载到新版）。
+        const mode = isSingle ? "S" : "M3";
+        if (!isSingle && cleanName.indexOf("v3") < 0) cleanName += "·v3";
         // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
@@ -638,7 +653,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集") + "$" + (isSingle ? "S" : "M") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v3") + "$" + (isSingle ? "S" : "M3") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1664,7 +1679,7 @@ const logic = {
             };
         }
         try {
-            const r = await fetchPage(id, isValidDetailHtml);
+            const r = await fetchPage(id, isValidDetailHtml, true);
             const html = r.html;
             const titleM = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
             const title = titleM ? decode(titleM[1].replace(/<[^>]+>/g, "")) : id;
@@ -1697,7 +1712,7 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v2") : "v2",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v3") : "v3",
                     vod_content: desc,
                     vod_play_from: "NO视频",
                     vod_play_url: eps.join("#")
@@ -1737,21 +1752,31 @@ const logic = {
             };
         }
 
-        // 多集剧集：先按维护插件路线直解（wasm 派生 ckey/vkey + jsapi 解密出直链，
-        // parse:0 直接起播，不依赖 WebView 嗅探）；直解失败再回退下面的嗅探链。
-        try {
-            const direct = await directDecodePlay(vid, pkey, refPath, host, playerHost);
-            if (direct && direct.url) {
-                return {
-                    parse: 0,
-                    jx: 0,
-                    url: direct.url,
-                    header: direct.header
-                };
+        // 多集剧集（mode M 旧集 id / M3 v3 集 id 均走此路）：先按维护插件
+        // 路线直解（wasm 派生 ckey/vkey + jsapi 解密出直链，parse:0 直接
+        // 起播，不依赖 WebView 嗅探）；直解失败再回退下面的嗅探链。
+        // 播放域名先试用户成功日志的 https://player.novipnoad.cc，
+        // 再试集 id 里带的 playerHost（详情可能来自 uk 等镜像）。
+        const directHosts = ["https://player.novipnoad.cc"];
+        if (directHosts.indexOf(playerHost) < 0) directHosts.push(playerHost);
+        const directErrs = [];
+        for (let di = 0; di < directHosts.length; di++) {
+            try {
+                const direct = await directDecodePlay(vid, pkey, refPath, host, directHosts[di]);
+                if (direct && direct.url) {
+                    return {
+                        parse: 0,
+                        jx: 0,
+                        url: direct.url,
+                        header: direct.header
+                    };
+                }
+                directErrs.push(directHosts[di] + " 直解无地址");
+            } catch (e) {
+                directErrs.push(directHosts[di] + " " + String(e && e.message || e));
             }
-        } catch (e) {
-            lastDiag = "多集直解失败，已回退嗅探\n" + String(e && e.message || e);
         }
+        lastDiag = "多集直解失败，已回退嗅探\n" + directErrs.join("\n");
 
         // 回退：预拉取 v1 + player.php 并走同源本地 proxy，WebView 原生跑完 WASM 嗅探出 mp4
         try {
