@@ -648,6 +648,804 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     return eps;
 }
 
+/* ---------------- 多集直解（维护插件 muedsa/novipnoad-plugin 路线） ----------------
+ * 不再依赖 WebView 嗅探：拉 v1 页 -> 取浏览器完整性检查 JS（内嵌 wasm）
+ * -> 纯 JS 迷你 wasm 解释器派生 ckey/vkey -> player.php 取 jsapi 地址
+ * -> 带 ckey/ref/ip/time 请求 jsapi -> 取加密 videoUrl -> RC4 解密出直链。
+ * 插件的 PLAY_URL 是 http://player.<域名>（不是 https），故直解先试 http
+ * 播放域名、v1 拉取失败再试原 https；任一步失败都抛错，由 playerContent
+ * 回退到原有的 proxy 嗅探 / v1 页嗅探，不死等。
+ * wasm 解释器与指纹/解密算法按插件 Kotlin 实现等价移植（i32 子集），
+ * QuickJS 兼容：不用 Node API、不用正则 lookbehind。
+ */
+function b64ToBytes(s) {
+    const clean = String(s || "").replace(/[^A-Za-z0-9+/=]/g, "");
+    const out = [];
+    let buf = 0, bits = 0;
+    for (let i = 0; i < clean.length; i++) {
+        const ch = clean[i];
+        if (ch === "=") break;
+        const v = B64_CHARS.indexOf(ch);
+        if (v < 0) continue;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push((buf >> bits) & 0xff);
+        }
+    }
+    return new Uint8Array(out);
+}
+function utf8DecodeBytes(bytes) {
+    let out = "";
+    let i = 0;
+    while (i < bytes.length) {
+        const b = bytes[i];
+        if (b < 0x80) { out += String.fromCharCode(b); i++; continue; }
+        let cp = 0, extra = 0;
+        if ((b & 0xe0) === 0xc0) { cp = b & 0x1f; extra = 1; }
+        else if ((b & 0xf0) === 0xe0) { cp = b & 0x0f; extra = 2; }
+        else if ((b & 0xf8) === 0xf0) { cp = b & 0x07; extra = 3; }
+        else { out += "�"; i++; continue; }
+        let ok = i + extra < bytes.length;
+        for (let k = 1; ok && k <= extra; k++) {
+            const cb = bytes[i + k];
+            if ((cb & 0xc0) !== 0x80) ok = false;
+            else cp = (cp << 6) | (cb & 0x3f);
+        }
+        if (!ok) { out += "�"; i++; continue; }
+        i += extra + 1;
+        if (cp > 0xffff) {
+            cp -= 0x10000;
+            out += String.fromCharCode(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff));
+        } else {
+            out += String.fromCharCode(cp);
+        }
+    }
+    return out;
+}
+function latin1FromMemory(mem, ptr, len) {
+    let out = "";
+    for (let i = 0; i < len; i++) out += String.fromCharCode(mem[ptr + i] & 0xff);
+    return out;
+}
+
+/* ---- wasm 二进制读取（LEB128） ---- */
+function wasmReader(bytes, pos) {
+    return {
+        bytes: bytes,
+        pos: pos || 0,
+        u8: function () { return this.bytes[this.pos++] & 0xff; },
+        u32: function () {
+            let result = 0, shift = 0;
+            while (true) {
+                const b = this.u8();
+                result |= (b & 0x7f) << shift;
+                if ((b & 0x80) === 0) break;
+                shift += 7;
+            }
+            return result;
+        },
+        s32: function () {
+            let result = 0, shift = 0, b = 0;
+            do {
+                b = this.u8();
+                result |= (b & 0x7f) << shift;
+                shift += 7;
+            } while ((b & 0x80) !== 0);
+            if (shift < 32 && (b & 0x40) !== 0) result |= -1 << shift;
+            return result | 0;
+        },
+        skip: function (n) { this.pos += n; },
+        eof: function () { return this.pos >= this.bytes.length; }
+    };
+}
+
+/* ---- wasm 模块解析（Type/Import/Function/Table/Export/Element/Code/Data） ---- */
+function parseWasmModule(input) {
+    const mod = {
+        memory: new Uint8Array(65536),
+        bodies: [],
+        extraLocals: [],
+        types: [],
+        exports: {},
+        funcTypeIdx: [],
+        table: [],
+        numImported: 0,
+        runIdx: -1,
+        decoded: []
+    };
+    const r = wasmReader(input, 0);
+    if (!(r.u8() === 0x00 && r.u8() === 0x61 && r.u8() === 0x73 && r.u8() === 0x6d)) {
+        throw new Error("wasm魔数非法");
+    }
+    r.skip(4); // version
+    function readLimits() {
+        const flags = r.u8();
+        const min = r.u32();
+        if (flags & 1) r.u32();
+        return min;
+    }
+    function readTableType() {
+        const elemType = r.u8();
+        if (elemType !== 0x70) throw new Error("wasm表元素类型不支持");
+        const min = readLimits();
+        mod.table = [];
+        for (let i = 0; i < min; i++) mod.table.push(-1);
+    }
+    function readOffsetExpr() {
+        const op = r.u8();
+        if (op !== 0x41) throw new Error("wasm偏移表达式不支持");
+        const off = r.s32();
+        if (r.u8() !== 0x0b) throw new Error("wasm偏移表达式缺end");
+        return off;
+    }
+    while (!r.eof()) {
+        const id = r.u8();
+        const size = r.u32();
+        const start = r.pos;
+        if (id === 1) { // Type
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                if (r.u8() !== 0x60) throw new Error("wasm类型定义不支持");
+                const pc = r.u32(), params = [];
+                for (let j = 0; j < pc; j++) params.push(r.u8());
+                const rc = r.u32(), results = [];
+                for (let j = 0; j < rc; j++) results.push(r.u8());
+                mod.types.push({params: params, results: results});
+            }
+        } else if (id === 2) { // Import
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                r.skip(r.u32()); // module
+                r.skip(r.u32()); // name
+                const kind = r.u8();
+                if (kind === 0) { mod.funcTypeIdx.push(r.u32()); mod.numImported++; }
+                else if (kind === 1) readTableType();
+                else if (kind === 2) readLimits();
+                else if (kind === 3) { r.u8(); r.u8(); }
+                else throw new Error("wasm导入种类不支持");
+            }
+        } else if (id === 3) { // Function
+            const n = r.u32();
+            for (let i = 0; i < n; i++) mod.funcTypeIdx.push(r.u32());
+        } else if (id === 4) { // Table
+            const n = r.u32();
+            for (let i = 0; i < n; i++) readTableType();
+        } else if (id === 7) { // Export
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                const nl = r.u32();
+                let name = "";
+                for (let j = 0; j < nl; j++) name += String.fromCharCode(r.u8());
+                const kind = r.u8();
+                const idx = r.u32();
+                if (kind === 0) {
+                    mod.exports[name] = idx;
+                    if (name === "run") mod.runIdx = idx;
+                }
+            }
+        } else if (id === 9) { // Element
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                const flags = r.u32();
+                let offset;
+                if (flags === 0) {
+                    offset = readOffsetExpr();
+                } else if (flags === 2) {
+                    if (r.u32() !== 0) throw new Error("wasm表索引不支持");
+                    offset = readOffsetExpr();
+                    if (r.u8() !== 0) throw new Error("wasm element种类不支持");
+                } else {
+                    throw new Error("wasm element标志不支持" + flags);
+                }
+                const cnt = r.u32();
+                for (let j = 0; j < cnt; j++) {
+                    const fidx = r.u32();
+                    if (offset + j < 0 || offset + j >= mod.table.length) {
+                        throw new Error("wasm element越界");
+                    }
+                    mod.table[offset + j] = fidx;
+                }
+            }
+        } else if (id === 10) { // Code
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                const bodySize = r.u32();
+                const bodyStart = r.pos;
+                const decls = r.u32();
+                let extra = 0;
+                for (let j = 0; j < decls; j++) { extra += r.u32(); r.u8(); }
+                mod.bodies.push(input.subarray(r.pos, bodyStart + bodySize));
+                mod.extraLocals.push(extra);
+                r.pos = bodyStart + bodySize;
+            }
+        } else if (id === 11) { // Data
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                const flags = r.u32();
+                if (flags === 0 || flags === 2) {
+                    if (flags === 2) r.u32(); // memidx
+                    const off = readOffsetExpr();
+                    const len = r.u32();
+                    for (let j = 0; j < len; j++) {
+                        const b = r.u8();
+                        if (off + j >= 0 && off + j < mod.memory.length) mod.memory[off + j] = b;
+                    }
+                } else if (flags === 1) {
+                    r.skip(r.u32());
+                } else {
+                    throw new Error("wasm data标志不支持" + flags);
+                }
+            }
+        }
+        r.pos = start + size;
+    }
+    return mod;
+}
+function wasmFuncType(mod, funcIdx) {
+    const ti = mod.funcTypeIdx[funcIdx];
+    return ti == null ? null : (mod.types[ti] || null);
+}
+function wasmBlockArity(mod, blockType) {
+    if (blockType === -64) return 0; // 0x40 空块
+    if (blockType < 0) {
+        if ((blockType & 0x7f) !== 0x7f) throw new Error("wasm块返回类型非i32");
+        return 1;
+    }
+    const t = mod.types[blockType];
+    if (!t) throw new Error("wasm blocktype非法");
+    if (t.params.length !== 0) throw new Error("wasm带参块不支持");
+    if (t.results.length > 1) throw new Error("wasm多返回值块不支持");
+    if (t.results.length === 1 && t.results[0] !== 0x7f) throw new Error("wasm块返回类型非i32");
+    return t.results.length;
+}
+function decodeWasmFunc(mod, bodyIdx) {
+    if (mod.decoded[bodyIdx]) return mod.decoded[bodyIdx];
+    const body = mod.bodies[bodyIdx];
+    const r = wasmReader(body, 0);
+    const ops = [], imms = [], arities = [];
+    while (!r.eof()) {
+        const op = r.u8();
+        let imm = 0, arity = 0;
+        if (op === 0x41) imm = r.s32();
+        else if (op === 0x20 || op === 0x21 || op === 0x22 || op === 0x10 || op === 0x0c || op === 0x0d) imm = r.u32();
+        else if (op === 0x11) { imm = r.u32(); if (r.u32() !== 0) throw new Error("wasm间接表索引不支持"); }
+        else if (op === 0x02 || op === 0x03 || op === 0x04) { imm = r.s32(); arity = wasmBlockArity(mod, imm); }
+        else if (op === 0x28 || op === 0x2c || op === 0x2d || op === 0x2e || op === 0x2f ||
+                 op === 0x36 || op === 0x3a || op === 0x3b) { r.u32(); imm = r.u32(); }
+        else if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0b || op === 0x0f ||
+                 op === 0x1a || op === 0x1b || (op >= 0x45 && op <= 0x4f) ||
+                 (op >= 0x67 && op <= 0x78) || op === 0xc0 || op === 0xc1) imm = 0;
+        else throw new Error("wasm指令不支持0x" + op.toString(16));
+        ops.push(op); imms.push(imm); arities.push(arity);
+    }
+    const matchEnd = [], matchElse = [];
+    for (let i = 0; i < ops.length; i++) { matchEnd.push(-1); matchElse.push(-1); }
+    const open = [];
+    for (let i = 0; i < ops.length; i++) {
+        const op = ops[i];
+        if (op === 0x02 || op === 0x03 || op === 0x04) open.push(i);
+        else if (op === 0x05) { if (open.length) matchElse[open[open.length - 1]] = i; }
+        else if (op === 0x0b) { if (open.length) matchEnd[open.pop()] = i; }
+    }
+    const decoded = {ops: ops, imms: imms, arities: arities, matchEnd: matchEnd, matchElse: matchElse};
+    mod.decoded[bodyIdx] = decoded;
+    return decoded;
+}
+
+/* ---- wasm i32 迷你解释器（导入 env.auth(cp,cl,vp,vl) 与 env.step(i,state)->i32） ---- */
+function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
+    if (depth > 512) throw new Error("wasm trap: call stack exhausted");
+    const bodyIdx = funcIdx - mod.numImported;
+    if (bodyIdx < 0 || bodyIdx >= mod.bodies.length) throw new Error("wasm函数索引越界");
+    const type = wasmFuncType(mod, funcIdx);
+    const resultArity = type ? type.results.length : 0;
+    const locals = [];
+    for (let i = 0; i < args.length; i++) locals.push(args[i] | 0);
+    for (let i = 0; i < mod.extraLocals[bodyIdx]; i++) locals.push(0);
+    const dec = decodeWasmFunc(mod, bodyIdx);
+    const ops = dec.ops, imms = dec.imms, arities = dec.arities;
+    const mem = mod.memory;
+    const stack = [];
+    // kind: 0 block, 1 loop, 2 if, 3 function
+    const frames = [{kind: 3, start: -1, elseIdx: -1, end: ops.length, arity: resultArity, height: 0}];
+
+    function normalize(height, arity) {
+        if (stack.length === height + arity) return;
+        const vals = stack.splice(stack.length - arity, arity);
+        stack.length = height;
+        for (let i = 0; i < vals.length; i++) stack.push(vals[i]);
+    }
+    function doBranch(depthN) {
+        const targetIdx = frames.length - 1 - depthN;
+        if (targetIdx < 0) throw new Error("wasm trap: 非法分支深度");
+        const target = frames[targetIdx];
+        const vals = stack.splice(stack.length - target.arity, target.arity);
+        stack.length = target.height;
+        for (let i = 0; i < vals.length; i++) stack.push(vals[i]);
+        if (target.kind === 3) return ops.length;
+        if (target.kind === 1) { frames.length = targetIdx + 1; return target.start + 1; }
+        frames.length = targetIdx;
+        return target.end + 1;
+    }
+    function callFunction(callee, expectedTypeIdx) {
+        const calleeType = wasmFuncType(mod, callee);
+        if (!calleeType) throw new Error("wasm缺少函数签名");
+        if (expectedTypeIdx >= 0) {
+            const exp = mod.types[expectedTypeIdx];
+            if (!exp || exp.params.length !== calleeType.params.length ||
+                exp.results.length !== calleeType.results.length) {
+                throw new Error("wasm trap: indirect call type mismatch");
+            }
+            for (let i = 0; i < exp.params.length; i++) {
+                if (exp.params[i] !== calleeType.params[i]) throw new Error("wasm trap: indirect call type mismatch");
+            }
+            for (let i = 0; i < exp.results.length; i++) {
+                if (exp.results[i] !== calleeType.results[i]) throw new Error("wasm trap: indirect call type mismatch");
+            }
+        }
+        if (callee < mod.numImported) {
+            if (calleeType.params.length === 4 && calleeType.results.length === 0) {
+                const vl = stack.pop(), vp = stack.pop(), cl = stack.pop(), cp = stack.pop();
+                hostCb(cp, cl, vp, vl);
+                return;
+            }
+            if (calleeType.params.length === 2 && calleeType.results.length === 1) {
+                if (!stepCb) throw new Error("wasm需要env.step回调");
+                const st = stack.pop(), idx = stack.pop();
+                stack.push(stepCb(idx, st) | 0);
+                return;
+            }
+            throw new Error("wasm导入函数不支持");
+        }
+        const argv = [];
+        for (let i = calleeType.params.length - 1; i >= 0; i--) argv[i] = stack.pop();
+        const rets = wasmInvoke(mod, callee, argv, hostCb, stepCb, depth + 1, state);
+        for (let i = 0; i < rets.length; i++) stack.push(rets[i]);
+    }
+    function effAddr(base, offset) { return (base >>> 0) + (offset >>> 0); }
+    function checkRange(addr, len) {
+        if (addr < 0 || addr + len > mem.length) throw new Error("wasm trap: out of bounds memory access");
+    }
+
+    let pc = 0;
+    while (pc < ops.length) {
+        const op = ops[pc];
+        const imm = imms[pc];
+        state.steps++;
+        if (state.steps > 50000000) throw new Error("wasm trap: 执行步数超上限");
+        let jumped = false;
+        if (op === 0x00) throw new Error("wasm trap: unreachable");
+        else if (op === 0x01) { /* nop */ }
+        else if (op === 0x02) frames.push({kind: 0, start: pc, elseIdx: -1, end: dec.matchEnd[pc], arity: arities[pc], height: stack.length});
+        else if (op === 0x03) frames.push({kind: 1, start: pc, elseIdx: -1, end: dec.matchEnd[pc], arity: 0, height: stack.length});
+        else if (op === 0x04) {
+            const cond = stack.pop();
+            const height = stack.length;
+            if (cond !== 0) {
+                frames.push({kind: 2, start: pc, elseIdx: dec.matchElse[pc], end: dec.matchEnd[pc], arity: arities[pc], height: height});
+            } else if (dec.matchElse[pc] >= 0) {
+                frames.push({kind: 2, start: pc, elseIdx: dec.matchElse[pc], end: dec.matchEnd[pc], arity: arities[pc], height: height});
+                pc = dec.matchElse[pc];
+            } else {
+                pc = dec.matchEnd[pc];
+            }
+        }
+        else if (op === 0x05) {
+            const frame = frames.pop();
+            normalize(frame.height, frame.arity);
+            pc = frame.end;
+        }
+        else if (op === 0x0b) {
+            if (frames.length === 1) break;
+            const frame = frames.pop();
+            normalize(frame.height, frame.arity);
+        }
+        else if (op === 0x0c) { pc = doBranch(imm); jumped = true; }
+        else if (op === 0x0d) { if (stack.pop() !== 0) { pc = doBranch(imm); jumped = true; } }
+        else if (op === 0x0f) { pc = ops.length; jumped = true; }
+        else if (op === 0x10) callFunction(imm, -1);
+        else if (op === 0x11) {
+            const idx = stack.pop();
+            const callee = (idx >= 0 && idx < mod.table.length) ? mod.table[idx] : -1;
+            if (callee < 0) throw new Error("wasm trap: undefined element");
+            callFunction(callee, imm);
+        }
+        else if (op === 0x1a) stack.pop();
+        else if (op === 0x1b) { const c = stack.pop(), b = stack.pop(), a = stack.pop(); stack.push(c !== 0 ? a : b); }
+        else if (op === 0x20) stack.push(locals[imm]);
+        else if (op === 0x21) locals[imm] = stack.pop();
+        else if (op === 0x22) { const v = stack.pop(); locals[imm] = v; stack.push(v); }
+        else if (op === 0x28) { const a = effAddr(stack.pop(), imm); checkRange(a, 4);
+            stack.push((mem[a] | (mem[a + 1] << 8) | (mem[a + 2] << 16) | (mem[a + 3] << 24)) | 0); }
+        else if (op === 0x2c) { const a = effAddr(stack.pop(), imm); checkRange(a, 1);
+            stack.push((mem[a] << 24) >> 24); }
+        else if (op === 0x2d) { const a = effAddr(stack.pop(), imm); checkRange(a, 1);
+            stack.push(mem[a]); }
+        else if (op === 0x2e) { const a = effAddr(stack.pop(), imm); checkRange(a, 2);
+            stack.push(((mem[a] | (mem[a + 1] << 8)) << 16) >> 16); }
+        else if (op === 0x2f) { const a = effAddr(stack.pop(), imm); checkRange(a, 2);
+            stack.push(mem[a] | (mem[a + 1] << 8)); }
+        else if (op === 0x36) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 4);
+            mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; mem[a + 2] = (v >> 16) & 0xff; mem[a + 3] = (v >> 24) & 0xff; }
+        else if (op === 0x3a) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 1);
+            mem[a] = v & 0xff; }
+        else if (op === 0x3b) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 2);
+            mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; }
+        else if (op === 0x41) stack.push(imm | 0);
+        else if (op >= 0x45 && op <= 0x4f) {
+            if (op === 0x45) stack.push(stack.pop() === 0 ? 1 : 0);
+            else {
+                const y = stack.pop(), x = stack.pop();
+                let res = 0;
+                if (op === 0x46) res = x === y;
+                else if (op === 0x47) res = x !== y;
+                else if (op === 0x48) res = x < y;
+                else if (op === 0x49) res = (x >>> 0) < (y >>> 0);
+                else if (op === 0x4a) res = x > y;
+                else if (op === 0x4b) res = (x >>> 0) > (y >>> 0);
+                else if (op === 0x4c) res = x <= y;
+                else if (op === 0x4d) res = (x >>> 0) <= (y >>> 0);
+                else if (op === 0x4e) res = x >= y;
+                else if (op === 0x4f) res = (x >>> 0) >= (y >>> 0);
+                stack.push(res ? 1 : 0);
+            }
+        }
+        else if (op === 0x67) stack.push(Math.clz32(stack.pop()));
+        else if (op === 0x68) { const x = stack.pop(); stack.push(x === 0 ? 32 : 31 - Math.clz32(x & -x)); }
+        else if (op === 0x69) { let x = stack.pop() >>> 0, c = 0; while (x) { c += x & 1; x >>>= 1; } stack.push(c); }
+        else if (op >= 0x6a && op <= 0x78) {
+            const y = stack.pop(), x = stack.pop();
+            let res = 0;
+            if (op === 0x6a) res = (x + y) | 0;
+            else if (op === 0x6b) res = (x - y) | 0;
+            else if (op === 0x6c) res = Math.imul(x, y);
+            else if (op === 0x6d) {
+                if (y === 0) throw new Error("wasm trap: integer divide by zero");
+                if (x === -2147483648 && y === -1) throw new Error("wasm trap: integer overflow");
+                res = Math.trunc(x / y) | 0;
+            }
+            else if (op === 0x6e) {
+                if (y === 0) throw new Error("wasm trap: integer divide by zero");
+                res = Math.floor((x >>> 0) / (y >>> 0)) | 0;
+            }
+            else if (op === 0x6f) {
+                if (y === 0) throw new Error("wasm trap: integer divide by zero");
+                res = (x % y) | 0;
+            }
+            else if (op === 0x70) {
+                if (y === 0) throw new Error("wasm trap: integer divide by zero");
+                res = ((x >>> 0) % (y >>> 0)) | 0;
+            }
+            else if (op === 0x71) res = x & y;
+            else if (op === 0x72) res = x | y;
+            else if (op === 0x73) res = x ^ y;
+            else if (op === 0x74) res = x << (y & 31);
+            else if (op === 0x75) res = x >> (y & 31);
+            else if (op === 0x76) res = (x >>> (y & 31)) | 0;
+            else if (op === 0x77) { const n = y & 31; res = n === 0 ? x : ((x << n) | (x >>> (32 - n))); }
+            else if (op === 0x78) { const n = y & 31; res = n === 0 ? x : ((x >>> n) | (x << (32 - n))); }
+            stack.push(res | 0);
+        }
+        else if (op === 0xc0) { const x = stack.pop(); stack.push((x << 24) >> 24); }
+        else if (op === 0xc1) { const x = stack.pop(); stack.push((x << 16) >> 16); }
+        else throw new Error("wasm指令不支持0x" + op.toString(16));
+        if (!jumped) pc++;
+    }
+    normalize(frames[0].height, frames[0].arity);
+    const out = [];
+    for (let i = 0; i < resultArity; i++) out.push(stack[i] | 0);
+    return out;
+}
+
+/* ---- 完整性 JS 指纹提取（v4 字符串 DJB2 / v5 数组 FNV-1a + env.step） ---- */
+function firstWidthNoMin(css) {
+    const re = /width\s*:\s*(\d+)px/g;
+    let m;
+    while ((m = re.exec(css))) {
+        if (css.slice(Math.max(0, m.index - 4), m.index) === "min-") continue;
+        return parseInt(m[1], 10);
+    }
+    return -1;
+}
+function extractCssWidthFromJs(js, highRe) {
+    const m = /\.textContent\s*=\s*'([^']*!important[^']*)'/.exec(js);
+    if (!m) throw new Error("指纹cssWidth未找到");
+    const css = m[1];
+    const hi = highRe.exec(css);
+    if (hi) return parseInt(hi[1], 10);
+    const w = firstWidthNoMin(css);
+    if (w < 0) throw new Error("指纹cssWidth未解析");
+    return w;
+}
+function extractFingerprintV4(js) {
+    const gridM = /\.style\.cssText\s*=\s*'([^']*grid-template-columns[^']*)'/.exec(js);
+    if (!gridM) throw new Error("指纹grid未找到");
+    const cols = /grid-template-columns:\s*(\d+)px\s+1fr\s+(\d+)px/.exec(gridM[1]);
+    if (!cols) throw new Error("指纹grid列宽未解析");
+    const total = firstWidthNoMin(gridM[1]);
+    if (total < 0) throw new Error("指纹grid总宽未解析");
+    const gridWidth = total - parseInt(cols[1], 10) - parseInt(cols[2], 10);
+    const cssWidth = extractCssWidthFromJs(js, /#[\w-]+\s+\.[\w-]+\s*\{\s*width\s*:\s*(\d+)px\s*!important/);
+    const magics = [];
+    const magicRe = /\?\s*(\d{4,})\s*:\s*0/g;
+    let mm;
+    while ((mm = magicRe.exec(js))) magics.push(parseInt(mm[1], 10));
+    return {gridWidth: gridWidth, cssWidth: cssWidth, extraMagics: magics.slice(2)};
+}
+function djb2EnvHash(gridWidth, cssWidth, extraMagics) {
+    const parts = [String(gridWidth), "83927", "61934", String(cssWidth)];
+    for (let i = 0; i < extraMagics.length; i++) parts.push(String(extraMagics[i]));
+    const s = parts.join("|");
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = (((h << 5) + h) + s.charCodeAt(i)) | 0;
+    return h;
+}
+function extractFingerprintV5(js) {
+    const gridM = /\.style\.cssText\s*=\s*'([^']*display:grid[^']*)'/.exec(js);
+    if (!gridM) throw new Error("指纹v5 grid未找到");
+    const total = firstWidthNoMin(gridM[1]);
+    if (total < 0) throw new Error("指纹v5 grid总宽未解析");
+    const cols = /\.style\.gridTemplateColumns\s*=\s*'(\d+)px\s+1fr\s+(\d+)px'/.exec(js);
+    if (!cols) throw new Error("指纹v5列宽未解析");
+    const gridWidth = total - parseInt(cols[1], 10) - parseInt(cols[2], 10);
+    const cssWidth = extractCssWidthFromJs(js, /#[\w-]+\s*(?:>|\s)\s*\.[\w-]+\s*\{[^}]*?width\s*:\s*(\d+)px\s*!important/);
+    const magics = [];
+    const magicRe = /\(\s*(\d+)\s*\*\s*(\d+)\s*\*el\s*\+\s*(\d+)\s*\)/g;
+    let mm;
+    while ((mm = magicRe.exec(js))) {
+        magics.push(parseInt(mm[1], 10) * parseInt(mm[2], 10) + parseInt(mm[3], 10));
+    }
+    if (magics.length < 3) throw new Error("指纹v5魔数未提取");
+    return [gridWidth, magics[0], magics[1], cssWidth].concat(magics.slice(2));
+}
+function fingerprintV5Seed(values) {
+    let h = 0x811c9dc5 | 0;
+    for (let i = 0; i < values.length; i++) {
+        h = Math.imul(h ^ values[i], 16777619);
+        h = (h << 13) | (h >>> 19);
+    }
+    return h | 0;
+}
+function fingerprintV5Step(values, index, state) {
+    const magic = values[((index % values.length) + values.length) % values.length];
+    const mixed = Math.imul(state, 16777619) ^ magic ^ Math.imul(index, 1013904223);
+    return ((mixed << 7) | (mixed >>> 25)) | 0;
+}
+function deriveCkeyVkey(integrityJs) {
+    const atobM = /atob\s*\(\s*['"]([^'"]+)['"]/.exec(integrityJs);
+    if (!atobM) throw new Error("完整性JS无atob wasm");
+    const mod = parseWasmModule(b64ToBytes(atobM[1]));
+    const runIdx = mod.runIdx >= 0 ? mod.runIdx : mod.numImported;
+    function execute(seed, stepCb) {
+        let ckey = "", vkey = "";
+        const hostCb = function (cp, cl, vp, vl) {
+            ckey = latin1FromMemory(mod.memory, cp, cl);
+            vkey = latin1FromMemory(mod.memory, vp, vl);
+        };
+        wasmInvoke(mod, runIdx, [seed | 0], hostCb, stepCb, 0, {steps: 0});
+        return {ckey: ckey, vkey: vkey};
+    }
+    function looksLikeKeys(keys) {
+        return /^[0-9a-f]{40}$/.test(keys.ckey) && keys.vkey.charAt(0) === "{";
+    }
+    if (/var\s+M\s*=\s*\[/.test(integrityJs)) {
+        const values = extractFingerprintV5(integrityJs);
+        const keys = execute(fingerprintV5Seed(values), function (index, state) {
+            return fingerprintV5Step(values, index, state);
+        });
+        if (!looksLikeKeys(keys)) throw new Error("v5派生ckey/vkey格式异常");
+        return keys;
+    }
+    const fp = extractFingerprintV4(integrityJs);
+    for (let count = fp.extraMagics.length; count >= 0; count--) {
+        const keys = execute(
+            djb2EnvHash(fp.gridWidth, fp.cssWidth, fp.extraMagics.slice(0, count)), null);
+        if (looksLikeKeys(keys)) return keys;
+    }
+    throw new Error("v4派生ckey/vkey格式异常");
+}
+
+/* ---- jsapi 加密 videoUrl 解密（RC4，密钥由播放域名派生） ---- */
+function jsonDecryptVideoUrl(ciphertext, hostName) {
+    const PREFIX = "player.novipnoad.";
+    const K9 = [0xfaf3, 0xc56d, 0x16a2, 0x9dd5, 0xbbd9, 0x2e02, 0xbefb, 0x6f03, 0x7ee1];
+    const K16 = [0x9e37, 0x79b9, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x2468, 0x1357,
+                 0xa5a5, 0x5a5a, 0xf00f, 0x0ff0, 0xface, 0xcafe, 0xbeef, 0xdead];
+    const PERM = [7, 2, 15, 4, 11, 0, 13, 6, 9, 14, 1, 8, 3, 10, 5, 12,
+                  23, 18, 31, 20, 27, 16, 29, 22, 25, 30, 17, 24, 19, 26, 21, 28];
+    const SEED = [0x11, 0x6c, 0xf5, 0x47, 0xc4, 0x96, 0x15, 0x5b, 0x70, 0x61, 0xdc, 0x7e, 0xeb, 0x69, 0x0b, 0x3b,
+                  0x9b, 0x3d, 0xc7, 0x68, 0x63, 0x70, 0xec, 0x97, 0xc0, 0xb8, 0x40, 0x55, 0x58, 0xba, 0xd9, 0x9e,
+                  0xc0, 0x9d, 0x77, 0x96, 0x76, 0x1b, 0x89, 0x7a, 0xd8, 0xb4, 0x8b, 0xa5, 0x72, 0x1a, 0x6e, 0x11,
+                  0x72, 0x65, 0xa5, 0x48, 0xae, 0x86, 0x3d, 0x0a, 0x2f, 0xec, 0x5b, 0x7c, 0xce, 0x09, 0xba, 0x83];
+    const host = String(hostName || "");
+    let hash;
+    if (host.length < 17) {
+        hash = 999;
+    } else {
+        let sum = 0;
+        for (let i = 0; i < 17; i++) sum += Math.abs((host.charCodeAt(i) & 0xff) - PREFIX.charCodeAt(i));
+        let h = 0x811c9dc5 | 0;
+        for (let i = 17; i < host.length; i++) h = Math.imul(h ^ (host.charCodeAt(i) & 0xff), 16777619);
+        const hu = (h >>> 0) % 65521;
+        let p = 1;
+        for (let j = 0; j < 9; j++) p = (p * ((hu - K9[j] + 65521) % 65521)) % 65521;
+        hash = (sum + p) & 0xffff;
+    }
+    function rotl16(x, n) { return ((x << n) | (x >>> (16 - n))) & 0xffff; }
+    let s = [];
+    for (let i = 0; i < 32; i++) s.push((SEED[2 * i] & 0xff) | ((SEED[2 * i + 1] & 0xff) << 8));
+    for (let r = 0; r < 16; r++) {
+        const k = K16[r];
+        const t = [];
+        for (let j = 0; j < 16; j++) {
+            const a = s[j], b = s[j + 16];
+            const y = (a + rotl16((b ^ k) & 0xffff, 7)) & 0xffff;
+            const z = ((b ^ rotl16(y, 11)) ^ hash) & 0xffff;
+            t[j] = y;
+            t[j + 16] = z;
+        }
+        const ns = [];
+        for (let j = 0; j < 32; j++) ns[PERM[j]] = t[j];
+        s = ns;
+    }
+    const rc4Key = [];
+    for (let i = 0; i < 8; i++) rc4Key.push((s[i] ^ ((s[(i + 7) % 32] >>> 8) & 0xff)) & 0xff);
+    const data = b64ToBytes(ciphertext);
+    const sbox = [];
+    for (let i = 0; i < 256; i++) sbox.push(i);
+    let jj = 0;
+    for (let i = 0; i < 256; i++) {
+        jj = (jj + sbox[i] + rc4Key[i % rc4Key.length]) & 0xff;
+        const tmp = sbox[i]; sbox[i] = sbox[jj]; sbox[jj] = tmp;
+    }
+    let ii = 0; jj = 0;
+    const out = new Uint8Array(data.length);
+    for (let k = 0; k < data.length; k++) {
+        ii = (ii + 1) & 0xff;
+        const si = sbox[ii];
+        jj = (jj + si) & 0xff;
+        const sj = sbox[jj];
+        sbox[ii] = sj; sbox[jj] = si;
+        out[k] = data[k] ^ sbox[(si + sj) & 0xff];
+    }
+    return utf8DecodeBytes(out);
+}
+
+/* ---- 直解主流程 ---- */
+async function fetchPlayFollow(url, headers, cookieHost) {
+    let cur = url;
+    let r = null;
+    for (let hop = 0; hop < 3; hop++) {
+        const hdrs = Object.assign({}, headers);
+        const ck = cookieHeader(cookieHost);
+        if (ck && !hdrs["Cookie"]) hdrs["Cookie"] = ck;
+        r = await httpFull(cur, {headers: hdrs, timeout: 5000});
+        saveCookies(cookieHost, r.headers);
+        if (r.code >= 300 && r.code < 400) {
+            const loc = getHeader(r.headers, "location").trim();
+            const next = resolveUrl(loc, cookieHost, cur);
+            if (next && next !== cur) { cur = next; continue; }
+        }
+        break;
+    }
+    return r;
+}
+async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
+    const detailUrl = host + refPath;
+    const docHeaders = {
+        "User-Agent": UA_PC,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "identity",
+        "Upgrade-Insecure-Requests": "1",
+        "Referer": host + "/"
+    };
+    // 1) v1 页：取 device + 浏览器完整性检查 JS
+    const v1Url = playHost + "/v1/?url=" + encodeOnce(vid) +
+        "&pkey=" + encodeOnce(pkey) +
+        "&ref=" + encodeURIComponent(detailUrl);
+    let r1;
+    try {
+        r1 = await fetchPlayFollow(v1Url, docHeaders, playHost);
+    } catch (e) {
+        const err = new Error("直解v1请求失败 " + String(e && e.message || e));
+        err.stage = "v1";
+        throw err;
+    }
+    if (r1.code >= 400 || !r1.content || r1.content.length < 300 || isGarbled(r1.content) || isChallenge(r1.content)) {
+        const err = new Error("直解v1加载失败 HTTP" + r1.code + " " + preview(r1.content, r1.headers));
+        err.stage = "v1";
+        throw err;
+    }
+    const v1Html = r1.content;
+    const deviceM = /params\[['"]device['"]\]\s*=\s*['"](\w+)['"]/.exec(v1Html);
+    if (!deviceM) throw new Error("直解v1无device " + preview(v1Html, r1.headers));
+    const device = deviceM[1];
+    let integrityJs = "";
+    const marker = "/*-- 浏览器完整性检查 --*/";
+    const markerIdx = v1Html.indexOf(marker);
+    if (markerIdx >= 0) {
+        const rest = v1Html.slice(markerIdx + marker.length);
+        const endIdx = rest.indexOf("</script>");
+        integrityJs = endIdx >= 0 ? rest.slice(0, endIdx) : rest;
+    } else {
+        integrityJs = v1Html;
+    }
+    // 2) wasm 派生 ckey/vkey
+    const keys = deriveCkeyVkey(integrityJs);
+    let vkey;
+    try { vkey = JSON.parse(keys.vkey); } catch (e) { throw new Error("直解vkey非JSON"); }
+    // 3) player.php 取 jsapi 地址
+    const phpUrl = playHost + "/v1/player.php?id=" + encodeOnce(vid) +
+        "&device=" + encodeURIComponent(device);
+    const r2 = await fetchPlayFollow(phpUrl, docHeaders, playHost);
+    if (r2.code >= 400 || !r2.content || r2.content.length < 100 || isGarbled(r2.content)) {
+        throw new Error("直解player.php失败 HTTP" + r2.code + " " + preview(r2.content, r2.headers));
+    }
+    const jsapiM = /const\s+jsapi\s*=\s*['"](.*?)['"]\s*;/.exec(r2.content);
+    if (!jsapiM) throw new Error("直解player.php无jsapi " + preview(r2.content, r2.headers));
+    let jsapi = decode(jsapiM[1]).trim();
+    if (!/^https?:\/\//i.test(jsapi)) jsapi = resolveUrl(jsapi, playHost, phpUrl);
+    if (!jsapi) throw new Error("直解jsapi地址非法");
+    // 4) jsapi 必须用资源式请求头，文档导航头会被播放域名 WAF 403（插件实测）
+    const jsapiUrl = jsapi + (jsapi.indexOf("?") >= 0 ? "&" : "?") +
+        "ckey=" + keys.ckey.toUpperCase() +
+        "&ref=" + encodeURIComponent(vkey.ref || detailUrl) +
+        "&ip=" + encodeURIComponent(vkey.ip || "") +
+        "&time=" + encodeURIComponent(vkey.time || "");
+    const r3 = await fetchPlayFollow(jsapiUrl, {
+        "User-Agent": UA_PC,
+        "Referer": host + "/",
+        "Accept": "*/*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "identity",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+        "Priority": "u=0, i",
+        "Sec-Ch-Ua": "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"",
+        "Sec-Ch-Ua-Platform": "\"Windows\""
+    }, playHost);
+    if (r3.code >= 400 || !r3.content) {
+        throw new Error("直解jsapi失败 HTTP" + r3.code + " " + preview(r3.content, r3.headers));
+    }
+    const videoUrlM = /var\s+videoUrl\s*=\s*JSON\.decrypt\(\s*['"](.*?)['"]\s*\)\s*;/.exec(r3.content);
+    if (!videoUrlM) throw new Error("直解jsapi无videoUrl " + preview(r3.content, r3.headers));
+    // 5) RC4 解密（host 传播放域名 location.host）
+    const playHostName = playHost.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0];
+    const decrypted = jsonDecryptVideoUrl(videoUrlM[1], playHostName);
+    let info;
+    try { info = JSON.parse(decrypted); } catch (e) {
+        throw new Error("直解解密结果非JSON " + safeSnip(decrypted, 120));
+    }
+    const quality = info && Array.isArray(info.quality) ? info.quality : [];
+    if (!quality.length) throw new Error("直解quality为空 code=" + (info && info.code));
+    let qi = parseInt(info.defaultQuality, 10);
+    if (!(qi >= 0 && qi < quality.length)) qi = 0;
+    const playUrl = String((quality[qi] && quality[qi].url) || "");
+    if (!/^https?:\/\//i.test(playUrl)) throw new Error("直解播放地址非法");
+    return {
+        url: playUrl,
+        header: {"Origin": playHost + "/", "User-Agent": UA_PC}
+    };
+}
+async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
+    // 插件 PLAY_URL 为 http://player.<域名>；先试 http，v1 阶段失败再试原 playerHost
+    const httpHost = playerHost.replace(/^https:\/\//i, "http://");
+    const attempts = httpHost !== playerHost ? [httpHost, playerHost] : [playerHost];
+    let lastErr = null;
+    for (let i = 0; i < attempts.length; i++) {
+        try {
+            return await directDecodeAttempt(vid, pkey, refPath, host, attempts[i]);
+        } catch (e) {
+            lastErr = e;
+            if (!e || e.stage !== "v1") break;
+        }
+    }
+    throw lastErr || new Error("直解失败");
+}
+
 /* ---------------- 多集播放：预拉取 v1 + player.php 并走同源本地 proxy 跑通 WASM ---------------- */
 function injectBase(html, baseHref) {
     const baseTag = "<base href=\"" + baseHref + "\">";
@@ -921,7 +1719,23 @@ const logic = {
             };
         }
 
-        // 多集剧集：预拉取 v1 + player.php 并走同源本地 proxy，WebView 原生跑完 WASM 嗅探出 mp4
+        // 多集剧集：先按维护插件路线直解（wasm 派生 ckey/vkey + jsapi 解密出直链，
+        // parse:0 直接起播，不依赖 WebView 嗅探）；直解失败再回退下面的嗅探链。
+        try {
+            const direct = await directDecodePlay(vid, pkey, refPath, host, playerHost);
+            if (direct && direct.url) {
+                return {
+                    parse: 0,
+                    jx: 0,
+                    url: direct.url,
+                    header: direct.header
+                };
+            }
+        } catch (e) {
+            lastDiag = "多集直解失败，已回退嗅探\n" + String(e && e.message || e);
+        }
+
+        // 回退：预拉取 v1 + player.php 并走同源本地 proxy，WebView 原生跑完 WASM 嗅探出 mp4
         try {
             const prep = await prepareProxiedPlayer(vid, pkey, refPath, host, playerHost);
             if (prep.proxyUrl) {
