@@ -1,4 +1,7 @@
-// 低端影视 ddys.io TVBox JS 源 v3 (2026-12-30 真机仍卡/点播放卡死优化)
+// 低端影视 ddys.io TVBox JS 源 v4 (2026-12-30 用户网页 ddys.io 秒开, 镜像真机卡几分钟)
+// v4: ddys.io 第一优先独占先发(浏览器头 UA/Referer/Accept-Language), 镜像只作延迟后备,
+//     不再竞速抢带宽; 胜出 host 记住后续直走; 封面改 img.ddys.io(实测同图200);
+//     本出口 ddys.io CF403 无法实测主域, 镜像后备链实测兜底
 // v3: 镜像异步竞速(壳全局 http OkHttp 并行, 有 setTimeout 时 700ms 对冲启动第二镜像,
 //     首个有效响应胜出, 按实测耗时记住最快镜像; 无异步 http 才串行短超时兜底);
 //     详情解析只切 h1 后 12KB + 播放源区 80KB, 不再全页 stripTags(170KB);
@@ -13,7 +16,7 @@
 import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 // 实测镜像速度 beauty .85s < homes .98s < lol 1.24s, 最快优先; ddys.io CF403 放最后短超时
-const HOSTS = ["https://dduanys.beauty", "https://dduanys.homes", "https://dduanys.lol", "https://ddys.io"];
+const HOSTS = ["https://ddys.io", "https://dduanys.beauty", "https://dduanys.homes", "https://dduanys.lol"];
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Connection": "keep-alive"};
 let goodHost = HOSTS[0];
@@ -59,11 +62,10 @@ function pageResult(list, pg) {
 }
 function rankedHosts() {
     const now = Date.now();
-    let hosts = HOSTS.slice().sort(function (a, b) {
-        const ma = hostMs[a] != null ? hostMs[a] : 400 + HOSTS.indexOf(a) * 300;
-        const mb = hostMs[b] != null ? hostMs[b] : 400 + HOSTS.indexOf(b) * 300;
-        return ma - mb;
-    });
+    let hosts = HOSTS.slice();
+    // 胜出 host 记住直走第一; 首次 ddys.io 第一(用户网页秒开)
+    if (hostMs[goodHost] != null && !(badUntil[goodHost] > now))
+        hosts = [goodHost].concat(hosts.filter(function (h) { return h !== goodHost; }));
     const fresh = hosts.filter(function (h) { return !(badUntil[h] > now); });
     if (fresh.length) hosts = fresh;
     return hosts;
@@ -116,7 +118,7 @@ function raceHosts(hosts, path, timeoutMs, attempts) {
             if (settled || i >= hosts.length || started > i) return;
             started = i + 1;
             const host = hosts[i], t0 = Date.now();
-            const p = asyncHttp(host + path, {headers: DOC_HEADERS, timeout: timeoutMs});
+            const p = asyncHttp(host + path, {headers: Object.assign({}, DOC_HEADERS, {Referer: host + "/"}), timeout: timeoutMs});
             if (!p) { // 无异步通道: 记失败, 外层串行兜底
                 attempts.push(host.replace("https://", "") + " 无异步");
                 failed++; lastErr = new Error("无异步http"); maybeDone(); return;
@@ -161,7 +163,7 @@ async function fetchPage(path, budgetMs, useCache) {
     const deadline = Date.now() + (budgetMs || 6000);
     const hosts = rankedHosts();
     const attempts = [];
-    const waves = [hosts.slice(0, 2), hosts.slice(2)];
+    const waves = [hosts.slice(0, 1), hosts.slice(1)]; // 第一host独占先发, 镜像延迟后备不抢带宽
     let lastErr = null, asyncOk = true;
     for (let w = 0; w < waves.length; w++) {
         if (!waves[w].length) continue;
@@ -169,7 +171,7 @@ async function fetchPage(path, budgetMs, useCache) {
         if (remain < 700) break;
         try {
             const out = await raceHosts(waves[w], path,
-                Math.max(700, Math.min(remain, w === 0 ? 3500 : 2500)), attempts);
+                w === 0 ? Math.max(800, Math.min(3000, remain - 1000)) : Math.max(700, remain), attempts);
             goodHost = out.host;
             lastAttempts = attempts.join(" > ") + " 胜出" + out.host.replace("https://", "") + "/" + out.ms + "ms";
             if (useCache) pageCache[path] = out;
@@ -186,7 +188,7 @@ async function fetchPage(path, budgetMs, useCache) {
             const t0 = Date.now();
             try {
                 const r = await httpFull(hosts[i] + path,
-                    {headers: DOC_HEADERS, timeout: Math.max(600, Math.min(remain, 1800))});
+                    {headers: Object.assign({}, DOC_HEADERS, {Referer: hosts[i] + "/"}), timeout: Math.max(600, Math.min(remain, 2500))});
                 const ms = Date.now() - t0;
                 const bad = validPage(r, path);
                 attempts.push(hosts[i].replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
@@ -327,13 +329,13 @@ function encodePlayUrl(u) {
 // 封面直链(实测 img.dduanys.beauty 最快 .64s, 代理预取反而抢带宽更慢, 不走代理);
 // 统一改写到最快封面域名, Glide 并行加载+磁盘缓存
 function picDirect(u) {
-    return u ? u.replace(/^https:\/\/img\.[^/]+/, "https://img.dduanys.beauty") : "";
+    return u ? u.replace(/^https:\/\/img\.[^/]+/, "https://img.ddys.io") : "";
 }
 const logic = {
     async homeContent() { return {class: CLASSES, filters: FILTERS}; },
     async homeVideoContent() {
         try {
-            const r = await fetchPage("/movie", 3500, true);
+            const r = await fetchPage("/movie", 5000, true);
             const list = parseCards(r.html);
             return {list: list};
         } catch (e) { return {list: [diagItem("主页", e)]}; }
@@ -377,7 +379,7 @@ const logic = {
         if (!keyword || page > 1) return emptyPage(page);
         const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
         try {
-            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 3500, true);
+            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 4500, true);
             const list = parseCards(r.html);
             return {page: 1, pagecount: 1, limit: 24, total: list.length, list: list};
         } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
