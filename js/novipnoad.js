@@ -1,8 +1,8 @@
 // NO视频 novipnoad TVBox JS 源
-// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不修改 dual.js。
+// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不修改 dual.js / aptv.js。
 // 分类对齐站点导航：剧集（地区/排序筛选）/电影/动画/综艺/音乐/短片/其他
-// 镜像：uk/cc/net/us/xyz/com/ca 自动切换，内置极速无 with() 的 JS 挑战沙箱
-// 播放：详情页 window.playInfo + data-vid 拼 player.*/v1/?url=...&pkey=...&ref=/movie/xxx.html 交壳 WebView 嗅探
+// 镜像：uk/cc/net/us/xyz/com/ca 自动切换，内置极速 JS 挑战沙箱 + Cookie 持久化
+// 播放：严格对齐实测链路 player.*/v1/?url={vid}&pkey={pkey}&ref={refPath} 交壳 WebView 嗅探
 import {dual, http, httpFull} from "../lib/dual.js";
 
 const HOSTS = [
@@ -15,21 +15,21 @@ const HOSTS = [
     "https://www.novipnoad.ca"
 ];
 
-const UA_IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
 const UA_AND = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const UA_IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
 const UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const PROFILES = [
-    {
-        "User-Agent": UA_IOS,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "zh-CN,zh-Hans;q=0.9,en;q=0.8"
-    },
     {
         "User-Agent": UA_AND,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Upgrade-Insecure-Requests": "1"
+    },
+    {
+        "User-Agent": UA_IOS,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh-Hans;q=0.9,en;q=0.8"
     },
     {
         "User-Agent": UA_PC,
@@ -103,13 +103,21 @@ function attr(tag, name) {
     const m = new RegExp("(?:^|[\\s<])" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))", "i").exec(tag || "");
     return m ? decode(m[1] != null ? m[1] : (m[2] != null ? m[2] : (m[3] || ""))) : "";
 }
+function normalizeHeaders(hdrs) {
+    if (!hdrs) return {};
+    if (typeof hdrs === "string") {
+        try { const obj = JSON.parse(hdrs); if (obj && typeof obj === "object") return obj; } catch (e) {}
+        return {};
+    }
+    return typeof hdrs === "object" ? hdrs : {};
+}
 function getHeader(hdrs, name) {
-    if (!hdrs || typeof hdrs !== "object") return "";
+    const map = normalizeHeaders(hdrs);
     const low = name.toLowerCase();
-    const keys = Object.keys(hdrs);
+    const keys = Object.keys(map);
     for (let i = 0; i < keys.length; i++) {
         if (keys[i].toLowerCase() === low) {
-            const v = hdrs[keys[i]];
+            const v = map[keys[i]];
             return Array.isArray(v) ? String(v[0] || "") : String(v || "");
         }
     }
@@ -117,8 +125,7 @@ function getHeader(hdrs, name) {
 }
 function applyCookieLine(jar, line) {
     const raw = String(line || "");
-    const parts = raw.split(";");
-    const kv = parts[0].trim();
+    const kv = raw.split(";")[0].trim();
     const eq = kv.indexOf("=");
     if (eq <= 0) return false;
     const key = kv.slice(0, eq).trim();
@@ -138,11 +145,11 @@ function applyCookieLine(jar, line) {
 function parseResponseCookies(hdrs) {
     const out = {};
     try {
-        if (!hdrs || typeof hdrs !== "object") return out;
+        const map = normalizeHeaders(hdrs);
         let sc = null;
-        const keys = Object.keys(hdrs);
+        const keys = Object.keys(map);
         for (let i = 0; i < keys.length; i++) {
-            if (keys[i].toLowerCase() === "set-cookie") { sc = hdrs[keys[i]]; break; }
+            if (keys[i].toLowerCase() === "set-cookie") { sc = map[keys[i]]; break; }
         }
         if (!sc) return out;
         const arr = Array.isArray(sc) ? sc : String(sc).split(/,\s*(?=[^;,\s]+=)/);
@@ -260,7 +267,7 @@ function utf8EncodeBytes(s) {
     return b;
 }
 
-/* ---------------- 极速 JS 反爬挑战沙箱（优先直参注入，零 with() 性能开销） ---------------- */
+/* ---------------- 极速 JS 反爬挑战沙箱（修正 Function 构造，无 with() 卡顿） ---------------- */
 function extractMetaRedirect(html, host, curUrl) {
     const m = /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["'][^"']*url\s*=\s*([^"'\s;>]+)/i.exec(html || "");
     return m ? resolveUrl(m[1], host, curUrl) : "";
@@ -502,15 +509,15 @@ async function trySolveChallenge(html, host, curUrl, ua) {
     fakeTextEncoder.prototype.encode = function (s) { return new Uint8Array(utf8EncodeBytes(String(s || ""))); };
 
     const navObj = {
-        userAgent: ua || UA_IOS,
+        userAgent: ua || UA_AND,
         language: "zh-CN",
         languages: ["zh-CN", "zh", "en"],
-        platform: "Win32",
+        platform: "Linux armv8l",
         webdriver: false,
         cookieEnabled: true,
         hardwareConcurrency: 8
     };
-    const screenObj = {width: 1920, height: 1080, availWidth: 1920, availHeight: 1040, colorDepth: 24, pixelDepth: 24};
+    const screenObj = {width: 1080, height: 2400, availWidth: 1080, availHeight: 2340, colorDepth: 24, pixelDepth: 24};
     const histObj = {length: 2, back: noop, go: noop, pushState: noop, replaceState: noop};
     const lsObj = storageStub();
     const ssObj = storageStub();
@@ -538,10 +545,10 @@ async function trySolveChallenge(html, host, curUrl, ua) {
         location: locObj,
         navigator: navObj,
         screen: screenObj,
-        innerWidth: 1920,
-        innerHeight: 1040,
-        outerWidth: 1920,
-        outerHeight: 1080,
+        innerWidth: 1080,
+        innerHeight: 2340,
+        outerWidth: 1080,
+        outerHeight: 2400,
         devicePixelRatio: 2,
         history: histObj,
         localStorage: lsObj,
@@ -568,21 +575,6 @@ async function trySolveChallenge(html, host, curUrl, ua) {
     winObj.top = winObj;
     winObj.parent = winObj;
 
-    const paramNames = [
-        "window", "self", "top", "parent", "document", "location", "navigator", "screen",
-        "history", "localStorage", "sessionStorage", "URL", "URLSearchParams",
-        "TextDecoder", "TextEncoder", "atob", "btoa", "crypto", "performance",
-        "setTimeout", "setInterval", "clearTimeout", "clearInterval", "requestAnimationFrame",
-        "console", "alert"
-    ];
-    const paramVals = [
-        winObj, winObj, winObj, winObj, docObj, locObj, navObj, screenObj,
-        histObj, lsObj, ssObj, FakeURL, FakeURLSearchParams,
-        fakeTextDecoder, fakeTextEncoder, b64DecodeStr, b64EncodeStr, cryptoObj, perfObj,
-        setTimeoutFn, noop, noop, noop, setTimeoutFn,
-        consObj, noop
-    ];
-
     function checkWinLoc() {
         if (typeof winObj.location === "string") {
             const u = resolveUrl(winObj.location, host, curUrl);
@@ -590,11 +582,25 @@ async function trySolveChallenge(html, host, curUrl, ua) {
         }
     }
 
-    // 极速通道：直接形参注入（无 with()，QuickJS 走局部槽位，比 with() 快 20 倍以上）
+    // 修正：直接用 new Function(...) 传形参，不用错误的 new Function.apply，彻底杜绝 TypeError 和 with() 卡顿
     function execDirect(code) {
         const clean = code.replace(/^\s*["']use strict["'];?/, "");
-        const fn = new Function.apply(null, paramNames.concat([clean + "\n;return typeof location==='string'?location:'';"]));
-        const locRet = fn.apply(winObj, paramVals);
+        const fn = new Function(
+            "window", "self", "top", "parent", "document", "location", "navigator", "screen",
+            "history", "localStorage", "sessionStorage", "URL", "URLSearchParams",
+            "TextDecoder", "TextEncoder", "atob", "btoa", "crypto", "performance",
+            "setTimeout", "setInterval", "clearTimeout", "clearInterval", "requestAnimationFrame",
+            "console", "alert",
+            clean + "\n;return typeof location==='string'?location:'';"
+        );
+        const locRet = fn.call(
+            winObj,
+            winObj, winObj, winObj, winObj, docObj, locObj, navObj, screenObj,
+            histObj, lsObj, ssObj, FakeURL, FakeURLSearchParams,
+            fakeTextDecoder, fakeTextEncoder, b64DecodeStr, b64EncodeStr, cryptoObj, perfObj,
+            setTimeoutFn, noop, noop, noop, setTimeoutFn,
+            consObj, noop
+        );
         if (locRet) {
             const u = resolveUrl(locRet, host, curUrl);
             if (u) { if (u === curUrl) needReload = true; else redirect = u; }
@@ -607,7 +613,6 @@ async function trySolveChallenge(html, host, curUrl, ua) {
         execDirect(joined);
     } catch (e) {
         lastErr = String(e && e.message || e).slice(0, 80);
-        // 仅当缺自定义 window 属性（ReferenceError）且未产出结果时，才降级用 with(winObj) 跑一次
         if (!cookieChanged && !redirect && !needReload && !formReq && written.length <= 200) {
             if (/ReferenceError|is not defined/i.test(lastErr)) {
                 try {
@@ -629,6 +634,8 @@ async function trySolveChallenge(html, host, curUrl, ua) {
     for (let i = 0; i < loadHandlers.length; i++) {
         try { loadHandlers[i](); } catch (e) {}
     }
+    await Promise.resolve();
+    await Promise.resolve();
 
     if (written && written.length > 200) return {html: written};
     if (formReq) return {form: formReq};
@@ -637,25 +644,23 @@ async function trySolveChallenge(html, host, curUrl, ua) {
     return {err: lastErr || "no-effect"};
 }
 
-/* ---------------- 页面拉取（严格总时长预算 + 失效 Cookie 自动重置） ---------------- */
-async function requestWithChallenge(host, path, prof, deadline, validator) {
+/* ---------------- 页面拉取（不传 timeout 防秒/毫秒单位冲突 + 30x Cookie 捕获 + 锁定镜像优先重解） ---------------- */
+async function requestWithChallenge(host, path, prof, validator) {
     let url = host + path;
     let method = "get";
     let body = "";
     let r = null;
     let html = "";
     let solveNote = "";
-    let solvedOnce = false;
+    let solveAttempts = 0;
 
-    for (let hop = 0; hop < 3; hop++) {
-        const rem = deadline - Date.now();
-        if (hop > 0 && rem <= 800) break;
-        const timeoutMs = Math.min(4000, Math.max(1500, rem));
-
+    for (let hop = 0; hop < 5; hop++) {
         const headers = Object.assign({}, prof, {"Referer": host + "/"});
         const ck = cookieHeader(host);
         if (ck) headers["Cookie"] = ck;
-        const opts = {headers: headers, timeout: timeoutMs};
+
+        // 禁用自动重定向以便捕获 30x 响应上的 Set-Cookie（若壳忽略 redirect:0 也会正常走 200 路径）
+        const opts = {headers: headers, redirect: 0};
         if (method === "post") {
             opts.method = "post";
             opts.body = body;
@@ -671,14 +676,16 @@ async function requestWithChallenge(host, path, prof, deadline, validator) {
         if (r.code >= 300 && r.code < 400) {
             const loc = getHeader(r.headers, "location").trim();
             const nextU = resolveUrl(loc, host, url);
-            if (nextU && nextU !== url) { url = nextU; continue; }
+            if (nextU) {
+                url = nextU;
+                continue;
+            }
         }
 
-        // 只在尚未通过验证且未超时的情况下解包一次挑战页，避免死循环
-        if (!solvedOnce && r.code < 400 && html.length >= 80 && !isChallenge(html) && (!validator || !validator(html))) {
-            solvedOnce = true;
-            // 若携带旧 Cookie 依然收到挑战页，说明旧 Cookie 已失效：先清空旧 Cookie，仅保留本次响应下发的 Cookie 再解包
-            if (ck) {
+        if (solveAttempts < 2 && r.code < 400 && html.length >= 80 && !isChallenge(html) && (!validator || !validator(html))) {
+            solveAttempts++;
+            // 若带旧 Cookie 仍返回挑战页，重置旧 Cookie（保留本次刚下发的 Set-Cookie）后再执行挑战脚本
+            if (ck && solveAttempts === 1) {
                 cookieJar[host] = Object.assign({}, freshCookies);
             }
             const solved = await trySolveChallenge(html, host, url, prof["User-Agent"]);
@@ -714,26 +721,22 @@ async function requestWithChallenge(host, path, prof, deadline, validator) {
 async function fetchPage(path, validator) {
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS.slice();
     const errs = [];
-    const deadline = Date.now() + 9000;
+    const deadline = Date.now() + 10000;
 
     for (let hi = 0; hi < hosts.length; hi++) {
-        const left = deadline - Date.now();
-        if (hi > 0 && left <= 1200) {
+        if (hi > 0 && Date.now() > deadline) {
             errs.push("剩余" + (hosts.length - hi) + "镜像跳过");
             break;
         }
         const host = hosts[hi];
         const tag = shortHost(host);
-        const profOrder = (host === goodHost)
-            ? [goodProfile]
-            : (hi === 0 ? [0, 1] : [0]);
+        const profOrder = (host === goodHost) ? [goodProfile] : (hi === 0 ? [0, 1] : [0]);
 
         let lastHostErr = "";
         for (let oi = 0; oi < profOrder.length; oi++) {
             const pi = profOrder[oi];
-            if (oi > 0 && deadline - Date.now() <= 1800) break;
             try {
-                const res = await requestWithChallenge(host, path, PROFILES[pi], deadline, validator);
+                const res = await requestWithChallenge(host, path, PROFILES[pi], validator);
                 const code = res.r.code;
                 const html = res.html;
                 if (code >= 400) {
@@ -750,11 +753,6 @@ async function fetchPage(path, validator) {
             } catch (e) {
                 const m = String(e && e.message || e);
                 lastHostErr = m.indexOf(tag) === 0 ? m : (tag + " " + m);
-                // 已锁定镜像若是首次遇到非 404/网络错，清 Cookie 后仅切回下一镜像前不盲目多轮试 UA
-                if (host === goodHost) {
-                    goodHost = "";
-                    delete cookieJar[host];
-                }
                 if (!/HTTP403|CF盾/i.test(m)) break;
             }
         }
@@ -763,11 +761,12 @@ async function fetchPage(path, validator) {
     throw new Error(errs.join("\n"));
 }
 
-/* ---------------- 列表、封面与分页解析（O(N) 零重复扫描） ---------------- */
+/* ---------------- 列表、封面与分页解析 ---------------- */
+const VIDEO_PATH_RE = /(\/(?:tv|movie|anime|shows|music|short|other)\/(?:[a-z0-9_-]+\/)?\d+\.html)/i;
+
 function isValidListHtml(html) {
     if (!html || html.length < 500) return false;
-    if (html.indexOf("video-item") >= 0) return true;
-    return /\/(?:movie|tv|anime|shows|music|short|other)\/(?:[a-z0-9_-]+\/)?\d+\.html/i.test(html);
+    return html.indexOf("video-item") >= 0 || VIDEO_PATH_RE.test(html);
 }
 function isValidDetailHtml(html) {
     if (!html || html.length < 500) return false;
@@ -786,15 +785,8 @@ function picUrl(raw, host) {
     if (u.indexOf("//") === 0) u = "https:" + u;
     if (u.indexOf("/") === 0) u = host + u;
     u = u.replace(/[\s\u0080-\uffff]/g, ch => encodeURIComponent(ch));
-    const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_IOS;
-    let out = u + "@Referer=" + host + "/@User-Agent=" + ua;
-    // 仅当图片与主站同域时附带 Cookie，避免给 img.* 图床带无效 Cookie
-    const hostDomain = host.replace(/^https?:\/\//i, "");
-    if (u.indexOf("://" + hostDomain + "/") > 0) {
-        const ck = cookieHeader(host);
-        if (ck && ck.indexOf("@") < 0) out += "@Cookie=" + ck;
-    }
-    return out;
+    const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_AND;
+    return u + "@Referer=" + host + "/@User-Agent=" + ua;
 }
 
 function pickImg(block, host) {
@@ -823,33 +815,39 @@ function parseList(html, host) {
     const blocks = raw.split(/video-item/);
     for (let i = 1; i < blocks.length; i++) {
         const b = blocks[i].slice(0, 3500);
-        const a = /<a\s[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/i.exec(b);
-        if (!a) continue;
-        const href = decode(a[1] || a[2] || a[3] || "");
-        const idm = /(\/[a-z0-9_-]+\/(?:[a-z0-9_-]+\/)?\d+\.html)/i.exec(href);
-        if (!idm || seen[idm[1]]) continue;
-        const pic = pickImg(b, host);
-        let title = attr(a[0], "title");
+        // 扫描当前卡片内所有 <a>，跳过分类角标链接，精准找到视频详情链接
+        const aRe = /<a\s[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
+        let am, vidPath = "", title = "";
+        while ((am = aRe.exec(b))) {
+            const href = decode(am[1] || am[2] || am[3] || "");
+            const idm = VIDEO_PATH_RE.exec(href);
+            if (!idm) continue;
+            if (!vidPath) vidPath = idm[1];
+            const t = attr(am[0], "title") || decode((am[4] || "").replace(/<[^>]+>/g, ""));
+            if (t && t.length > title.length) title = t;
+        }
+        if (!vidPath || seen[vidPath]) continue;
         if (!title) {
             const h3 = /<h[234][^>]*>([\s\S]*?)<\/h[234]>/i.exec(b);
             if (h3) title = decode(h3[1].replace(/<[^>]+>/g, ""));
         }
         if (!title) continue;
-        seen[idm[1]] = 1;
-        const remarkM = /【([^】]*(?:集全|完结|更新|1080P|中字|HD)[^】]*)】\s*$/.exec(title);
-        out.push({
-            vod_id: idm[1],
-            vod_name: title,
-            vod_pic: pic,
-            vod_remarks: remarkM ? remarkM[1] : ""
-        });
+        const pic = pickImg(b, host);
+        seen[vidPath] = 1;
+        const remarkM = /【([^】]*(?:集全|完结|更新|1080P|中字|HD|第\d+集)[^】]*)】\s*$/.exec(title);
+        let remarks = remarkM ? remarkM[1] : "";
+        if (!remarks) {
+            const lbl = /class\s*=\s*["'][^"']*(?:item-note|remarks|badge|label)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)>/i.exec(b);
+            if (lbl) remarks = decode(lbl[1].replace(/<[^>]+>/g, ""));
+        }
+        out.push({vod_id: vidPath, vod_name: title, vod_pic: pic, vod_remarks: remarks});
     }
     if (!out.length && isValidListHtml(raw)) {
         const re = /<a\s[^>]*href\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a>/gi;
         let m;
         while ((m = re.exec(raw))) {
             const href = decode(m[1] || m[2] || m[3] || "");
-            const idm = /(\/[a-z0-9_-]+\/(?:[a-z0-9_-]+\/)?\d+\.html)/i.exec(href);
+            const idm = VIDEO_PATH_RE.exec(href);
             if (!idm || seen[idm[1]]) continue;
             const win = raw.slice(Math.max(0, m.index - 400), m.index + 1200);
             const pic = pickImg(win, host);
@@ -882,15 +880,24 @@ function toRelPath(href) {
 
 function extractNextPage(html, pg) {
     const raw = String(html || "");
+    // 1. 优先找 wp-pagenavi / nextpostslink / rel="next"
     const m1 = /<a\b[^>]*class\s*=\s*["'][^"']*(?:nextpostslink|\bnext\b)[^"']*["'][^>]*>/i.exec(raw)
+        || /<a\b[^>]*rel\s*=\s*["']?next["']?[^>]*>/i.exec(raw)
         || /<link\b[^>]*rel\s*=\s*["']?next["']?[^>]*>/i.exec(raw);
     if (m1) {
         const p = toRelPath(attr(m1[0], "href"));
-        if (p) return {hasNext: true, nextPath: p};
+        if (p && !/comment-page/i.test(p)) return {hasNext: true, nextPath: p};
     }
+    // 2. 匹配 /page/{pg+1}/ 链接
     const re2 = new RegExp("<a\\b[^>]*href\\s*=\\s*[\"']([^\"']*/page/" + (pg + 1) + "/?(?:\\?[^\"']*)?)[\"']", "i");
     const m2 = re2.exec(raw);
-    if (m2) return {hasNext: true, nextPath: toRelPath(m2[1])};
+    if (m2 && !/comment-page/i.test(m2[1])) return {hasNext: true, nextPath: toRelPath(m2[1])};
+    // 3. 匹配文案为 下一页 / » 的分页链接
+    const m3 = /<a\b([^>]*href\s*=\s*[^>]+)>\s*(?:下一页|下页|»|›)\s*<\/a>/i.exec(raw);
+    if (m3) {
+        const p = toRelPath(attr("<a " + m3[1] + ">", "href"));
+        if (p && !/comment-page/i.test(p)) return {hasNext: true, nextPath: p};
+    }
     return {hasNext: false, nextPath: ""};
 }
 
@@ -927,48 +934,92 @@ function parseExtend(extend) {
     return extend;
 }
 
-/* ---------------- 零回溯详情页选集提取 ---------------- */
-function extractEpisodes(html, pkey, vid, detailId, host) {
+/* ---------------- 详情页全量选集与播放器域名提取 ---------------- */
+function safeUnencode(s) {
+    const raw = String(s || "");
+    if (!/%[0-9a-fA-F]{2}/.test(raw)) return raw;
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
+}
+
+function detectPlayerHost(html, host) {
+    const m = /https?:\/\/player\.[a-z0-9.-]+/i.exec(html || "");
+    if (m) return m[0];
+    return host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
+}
+
+function extractTagText(html, tagEndIdx, tagName) {
+    const closeRe = new RegExp("</" + tagName + "\\s*>", "i");
+    const sub = html.slice(tagEndIdx, tagEndIdx + 300);
+    const cm = closeRe.exec(sub);
+    const inner = cm ? sub.slice(0, cm.index) : sub.split("<")[0];
+    return decode(inner.replace(/<[^>]+>/g, ""));
+}
+
+function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     const eps = [];
     const seen = {};
 
-    // 1. 按 data-vid= 切分（O(N) 零正则回溯，彻底避免卡死 QuickJS）
-    const chunks = html.split(/data-vid\s*=\s*/i);
-    for (let i = 1; i < chunks.length; i++) {
-        const seg = chunks[i].slice(0, 400);
-        const vm = /^(?:"([^"]+)"|'([^']+)'|([^\s>]+))/.exec(seg);
-        if (!vm) continue;
-        const v = decode(vm[1] || vm[2] || vm[3] || "").trim();
-        if (!v || seen[v]) continue;
-        const gt = seg.indexOf(">");
-        let name = "";
-        if (gt >= 0) {
-            const closeIdx = seg.indexOf("</", gt + 1);
-            const inner = closeIdx > gt ? seg.slice(gt + 1, closeIdx) : "";
-            name = decode(inner.replace(/<[^>]+>/g, ""));
-        }
-        if (!name) name = "第" + (eps.length + 1) + "集";
+    function addEp(epName, epVid, epPkey) {
+        const v = String(epVid || "").trim();
+        if (!v || seen[v]) return;
         seen[v] = 1;
-        eps.push(name.replace(/[$#]/g, " ") + "$" + v + "|" + pkey + "|" + detailId + "|" + host);
+        const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
+        const pk = safeUnencode(epPkey || pkey || "");
+        eps.push(cleanName + "$" + v + "|" + pk + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
-    // 2. 兜底单集 window.playInfo.vid
-    if (!eps.length && vid) {
-        eps.push("在线播放$" + vid + "|" + pkey + "|" + detailId + "|" + host);
+    // 1. 扫描全页带 data-vid / data-v / data-url 的选集按钮（保留标签内完整文本，不因 <i>/<span> 截断）
+    const btnRe = /<(a|button|li|span)\b([^>]*\b(?:data-vid|data-v)\s*=[^>]*)>/gi;
+    let bm;
+    while ((bm = btnRe.exec(html))) {
+        const tagName = bm[1];
+        const tagStr = "<" + tagName + " " + bm[2] + ">";
+        const v = attr(tagStr, "data-vid") || attr(tagStr, "data-v");
+        if (!v) continue;
+        const epPkey = attr(tagStr, "data-pkey") || pkey;
+        const text = extractTagText(html, bm.index + bm[0].length, tagName) || attr(tagStr, "title");
+        addEp(text, v, epPkey);
     }
 
-    // 3. 兜底页面直出 player.novipnoad iframe
+    // 2. 扫描带 onclick="...('ftn-...' / 'hls-...' / ...)" 的选集按钮（补齐未用 data-vid 的剧集）
+    const ocRe = /<(a|button|li|span)\b([^>]*\bonclick\s*=\s*["'][^"']*["'][^>]*)>/gi;
+    let om;
+    while ((om = ocRe.exec(html))) {
+        const tagName = om[1];
+        const tagStr = "<" + tagName + " " + om[2] + ">";
+        const oc = attr(tagStr, "onclick");
+        const vm = /['"]((?:ftn|hls|oss|vod|ali|tx|qcloud|bili|m3u8|mp4)[-_][A-Za-z0-9_=-]{4,})['"]/i.exec(oc)
+            || /(?:videojs|playVideo|changeVideo|switchVideo|multilink|play)\s*\(\s*['"]([A-Za-z0-9_=-]{4,})['"]/i.exec(oc);
+        if (!vm) continue;
+        const text = extractTagText(html, om.index + om[0].length, tagName) || attr(tagStr, "title");
+        addEp(text, vm[1], pkey);
+    }
+
+    // 3. 补齐 window.playInfo.vid（部分剧集当前正在播放的第 1 集不在按钮 data-vid 里）
+    if (vid && !seen[vid]) {
+        const cleanFirst = (eps.length ? "第1集" : "在线播放") + "$" + vid + "|" +
+            safeUnencode(pkey) + "|" + detailId + "|" + host + "|" + playerHost;
+        eps.unshift(cleanFirst);
+        seen[vid] = 1;
+    }
+
+    // 4. 若仍无选集，扫描脚本里可能存在的 ftn-xxx 剧集数组或嵌入式 player iframe
+    if (!eps.length) {
+        const ftnRe = /['"]((?:ftn|hls|oss|vod)[-_][A-Za-z0-9_=-]{5,})['"]/g;
+        let fm;
+        while ((fm = ftnRe.exec(html))) {
+            addEp("第" + (eps.length + 1) + "集", fm[1], pkey);
+        }
+    }
     if (!eps.length) {
         const ifm = /<iframe\b[^>]*src\s*=\s*["']([^"']*player\.[^"']+)["']/i.exec(html);
         if (ifm) {
             const src = decode(ifm[1]);
-            eps.push("在线播放$__IFRAME__|" + src + "|" + detailId + "|" + host);
+            eps.push("在线播放$__IFRAME__|" + src + "|" + detailId + "|" + host + "|" + playerHost);
         }
     }
-
-    // 4. 最终兜底：若是正常详情页但选集由前端 JS 动态生成，直接交 WebView 嗅探详情页
     if (!eps.length && /<h1\b/i.test(html)) {
-        eps.push("嗅探播放$__DIRECT__||" + detailId + "|" + host);
+        eps.push("嗅探播放$__DIRECT__||" + detailId + "|" + host + "|" + playerHost);
     }
     return eps;
 }
@@ -989,32 +1040,47 @@ const logic = {
         if (cat === "tv" && ext.sub) cat = "tv/" + ext.sub;
 
         const cacheKey = "cat:" + cat + ":" + orderby;
-        let path = (page > 1 && nextPageCache[cacheKey + ":" + page])
-            ? nextPageCache[cacheKey + ":" + page]
-            : ("/" + cat + "/" + (page > 1 ? ("page/" + page + "/") : "") +
-                (orderby && orderby !== "date" ? ("?orderby=" + encodeURIComponent(orderby)) : ""));
-
-        try {
-            const r = await fetchPage(path, isValidListHtml);
-            const list = parseList(r.html, r.host);
-            if (!list.length) throw new Error("列表为空 " + preview(r.html));
-
-            const sig = listSig(list);
-            if (page === 1) {
-                firstSigCache[cacheKey] = sig;
-            } else if (firstSigCache[cacheKey] && sig === firstSigCache[cacheKey]) {
-                return pageResult([], page, false);
-            }
-
-            const paging = extractNextPage(r.html, page);
-            if (paging.nextPath) nextPageCache[cacheKey + ":" + (page + 1)] = paging.nextPath;
-            return pageResult(list, page, paging.hasNext);
-        } catch (e) {
-            if (page > 1 && /HTTP404/.test(String(e && e.message || e))) {
-                return pageResult([], page, false);
-            }
-            return pageResult([diagItem("分类", e, page)], page, false);
+        // 关键修复：始终保留 ?orderby=date（/tv/ 不带 orderby 会退化为仅 6 条且无翻页的着陆页）
+        const paths = [];
+        const addP = p => { if (p && paths.indexOf(p) < 0) paths.push(p); };
+        if (page > 1 && nextPageCache[cacheKey + ":" + page]) {
+            addP(nextPageCache[cacheKey + ":" + page]);
         }
+        if (page === 1) {
+            addP("/" + cat + "/?orderby=" + encodeURIComponent(orderby));
+            addP("/" + cat + "/page/1/?orderby=" + encodeURIComponent(orderby));
+        } else {
+            addP("/" + cat + "/page/" + page + "/?orderby=" + encodeURIComponent(orderby));
+            addP("/" + cat + "/page/" + page + "/");
+        }
+
+        let lastErr = null;
+        for (let i = 0; i < paths.length; i++) {
+            try {
+                const r = await fetchPage(paths[i], isValidListHtml);
+                const list = parseList(r.html, r.host);
+                if (!list.length) {
+                    lastErr = new Error("列表为空 " + preview(r.html));
+                    continue;
+                }
+                const sig = listSig(list);
+                if (page === 1) {
+                    firstSigCache[cacheKey] = sig;
+                } else if (firstSigCache[cacheKey] && sig === firstSigCache[cacheKey]) {
+                    lastErr = new Error("第" + page + "页与第1页重复");
+                    continue;
+                }
+                const paging = extractNextPage(r.html, page);
+                if (paging.nextPath) nextPageCache[cacheKey + ":" + (page + 1)] = paging.nextPath;
+                return pageResult(list, page, paging.hasNext);
+            } catch (e) {
+                lastErr = e;
+            }
+        }
+        if (page > 1 && lastErr && /HTTP404|重复/.test(String(lastErr.message || lastErr))) {
+            return pageResult([], page, false);
+        }
+        return pageResult([diagItem("分类", lastErr || new Error("加载失败"), page)], page, false);
     },
     async searchContent(wd, quick, pg) {
         const page = Math.max(1, parseInt(pg) || 1);
@@ -1063,7 +1129,7 @@ const logic = {
             let pkey = "", vid = "";
             const piIdx = html.indexOf("playInfo");
             if (piIdx >= 0) {
-                const piSlice = html.slice(piIdx, piIdx + 1200);
+                const piSlice = html.slice(piIdx, piIdx + 1500);
                 const piM = /playInfo\s*=\s*(\{[\s\S]*?\})\s*;?/.exec(piSlice);
                 if (piM) {
                     try {
@@ -1079,12 +1145,22 @@ const logic = {
                 }
             }
             if (!pkey) {
-                const pm = /["']?pkey["']?\s*[:=]\s*["']([^"']+)["']/i.exec(html);
+                const pm = /\bpkey\s*[:=]\s*["']([^"']{8,})["']/i.exec(html)
+                    || /[?&]pkey=([^&"'#\s]+)/i.exec(html);
                 if (pm) pkey = pm[1];
             }
 
-            const eps = extractEpisodes(html, pkey, vid, id, r.host);
+            const playerHost = detectPlayerHost(html, r.host);
+            const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             if (!eps.length) throw new Error("详情页无播放入口 " + preview(html));
+
+            // 单集影片或缺少 pkey 时附加“网页嗅探”备用线路
+            const playFroms = ["NO视频"];
+            const playUrls = [eps.join("#")];
+            if (eps.length <= 1 || !pkey) {
+                playFroms.push("网页嗅探");
+                playUrls.push("打开原网页嗅探$__DIRECT__||" + id + "|" + r.host + "|" + playerHost);
+            }
 
             return {
                 list: [{
@@ -1092,8 +1168,8 @@ const logic = {
                     vod_name: title,
                     vod_pic: pic,
                     vod_content: desc,
-                    vod_play_from: "NO视频",
-                    vod_play_url: eps.join("#")
+                    vod_play_from: playFroms.join("$$$"),
+                    vod_play_url: playUrls.join("$$$")
                 }]
             };
         } catch (e) {
@@ -1116,7 +1192,7 @@ const logic = {
         const pkey = parts[1] || "";
         const detail = parts[2] || "";
         const host = parts[3] || goodHost || HOSTS[0];
-        const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_PC;
+        const playerHost = parts[4] || host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
         const refPath = detail.indexOf("/") === 0 ? detail : ("/" + detail);
 
         if (vid === "__IFRAME__" && pkey) {
@@ -1124,7 +1200,7 @@ const logic = {
                 parse: 1,
                 jx: 0,
                 url: pkey,
-                header: {"User-Agent": ua, "Referer": host + refPath}
+                header: {"User-Agent": UA_AND, "Referer": host + refPath}
             };
         }
         if (vid === "__DIRECT__" || !vid) {
@@ -1132,19 +1208,20 @@ const logic = {
                 parse: 1,
                 jx: 0,
                 url: host + refPath,
-                header: {"User-Agent": ua, "Referer": host + "/"}
+                header: {"User-Agent": UA_AND, "Referer": host + "/"}
             };
         }
 
-        const playerHost = host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
+        // 严格对齐抓包格式：url 与 pkey 做单次 URL 编码，ref 保持相对路径 /movie/xxx.html，使用 Android Chrome UA
         const url = playerHost + "/v1/?url=" + encodeURIComponent(vid) +
-            "&pkey=" + encodeURIComponent(pkey) + "&ref=" + encodeURIComponent(refPath);
+            "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
+            "&ref=" + refPath;
         return {
             parse: 1,
             jx: 0,
             url: url,
             header: {
-                "User-Agent": ua,
+                "User-Agent": UA_AND,
                 "Referer": host + refPath
             }
         };
