@@ -1519,9 +1519,14 @@ const logic = {
 
         const errs = [];
         const p1Sig = page > 1 ? (firstSigCache[cacheKey] || "") : "";
+        // 切源 quickSearch: 三条搜索路径共享5s总预算(WAF挂时不再3x12s),
+        // 失败回空列表让切源面板打开; 普通搜索同预算回诊断
+        const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
+        const searchDeadline = Date.now() + 4800;
         for (let i = 0; i < paths.length; i++) {
+            if (searchDeadline - Date.now() < 800) { errs.push("搜索5s预算耗尽"); break; }
             try {
-                const r = await fetchPage(paths[i]);
+                const r = await fetchPage(paths[i], null, searchDeadline);
                 const list = parseList(r.html, r.host);
                 if (!list.length) {
                     errs.push("[" + paths[i] + "] 无结果");
@@ -1536,7 +1541,7 @@ const logic = {
                 return pageResult(list, page, paging);
             } catch (e) { errs.push(errText(e, 260)); }
         }
-        if (page > 1) return {list: [], page: page, pagecount: page, limit: 20, total: (page - 1) * 20};
+        if (page > 1 || isQuick) return {list: [], page: page, pagecount: page, limit: 20, total: (page - 1) * 20};
         return diagPage("搜索", new Error(errs.join("\n")), page);
     },
     async playerContent(flag, id) {
