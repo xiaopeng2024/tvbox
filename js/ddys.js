@@ -1,0 +1,211 @@
+// 低端影视 ddys.io TVBox JS 源 v1
+// 大类 电影/剧集/综艺/动漫, 排序/分类/地区/年份筛选嵌套(站点单维路径, 组合时按 分类>地区>年份>排序 取一)
+// 主域 ddys.io 对本出口 Cloudflare 403, 备用镜像 dduanys.lol/.homes/.beauty 实测 200 自动切换, ddys.io 放最后
+// 播放: 详情页 switchSource 内嵌直链 m3u8(ep$ url#...), 多播放源全放, parse:0 + Referer
+//   部分旧线路 CDN 403/404(站点自身失效), 切备用播放源; 封面 img.dduanys.* 直链 200 无防盗链
+// 规矩: 静态零请求home / pagecount=999 / 失败诊断项 / search≤5s quick回空 / player≤10s
+import {dual, httpFull} from "../lib/dual.js";
+
+const HOSTS = ["https://dduanys.lol", "https://dduanys.homes", "https://dduanys.beauty", "https://ddys.io"];
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"};
+let goodHost = HOSTS[0];
+const CLASSES = [
+    {type_id: "movie", type_name: "电影"},
+    {type_id: "series", type_name: "剧集"},
+    {type_id: "variety", type_name: "综艺"},
+    {type_id: "anime", type_name: "动漫"}
+];
+const FILTERS = {"movie": [{"key": "sort", "name": "排序", "value": [{"n": "最新更新", "v": ""}, {"n": "豆瓣评分", "v": "rating"}, {"n": "近期热门", "v": "popular"}]}, {"key": "genre", "name": "分类", "value": [{"n": "全部", "v": ""}, {"n": "动作", "v": "action"}, {"n": "喜剧", "v": "comedy"}, {"n": "爱情", "v": "romance"}, {"n": "科幻", "v": "scifi"}, {"n": "悬疑", "v": "thriller"}, {"n": "剧情", "v": "drama"}, {"n": "恐怖", "v": "horror"}, {"n": "惊悚", "v": "suspense"}, {"n": "冒险", "v": "adventure"}, {"n": "战争", "v": "war"}, {"n": "历史", "v": "history"}, {"n": "传记", "v": "biography"}, {"n": "犯罪", "v": "crime"}, {"n": "西部", "v": "western"}, {"n": "奇幻", "v": "fantasy"}, {"n": "音乐", "v": "music"}, {"n": "歌舞", "v": "musical"}, {"n": "家庭", "v": "family"}, {"n": "运动", "v": "sport"}, {"n": "古装", "v": "costume"}, {"n": "武侠", "v": "martial"}, {"n": "都市", "v": "urban"}, {"n": "灾难", "v": "disaster"}, {"n": "纪录片", "v": "documentary"}, {"n": "动画", "v": "animation"}, {"n": "短片", "v": "short"}, {"n": "真人秀", "v": "realityshow"}, {"n": "脱口秀", "v": "talkshow"}, {"n": "黑色幽默", "v": "darkcomedy"}, {"n": "末日", "v": "apocalypse"}, {"n": "谍战", "v": "espionage"}, {"n": "职场", "v": "workplace"}, {"n": "校园", "v": "campus"}, {"n": "推理", "v": "mystery"}, {"n": "情色", "v": "erotic"}, {"n": "其他", "v": "other"}]}, {"key": "region", "name": "地区", "value": [{"n": "全部", "v": ""}, {"n": "中国", "v": "china"}, {"n": "美国", "v": "usa"}, {"n": "日本", "v": "japan"}, {"n": "韩国", "v": "korea"}, {"n": "英国", "v": "uk"}, {"n": "法国", "v": "france"}, {"n": "德国", "v": "germany"}, {"n": "印度", "v": "india"}, {"n": "意大利", "v": "italy"}, {"n": "西班牙", "v": "spain"}, {"n": "加拿大", "v": "canada"}, {"n": "澳大利亚", "v": "australia"}, {"n": "俄罗斯", "v": "russia"}, {"n": "泰国", "v": "thailand"}, {"n": "中国香港", "v": "hongkong"}, {"n": "中国台湾", "v": "taiwan"}, {"n": "中国澳门", "v": "macau"}, {"n": "巴西", "v": "brazil"}, {"n": "墨西哥", "v": "mexico"}, {"n": "土耳其", "v": "turkey"}, {"n": "瑞典", "v": "sweden"}, {"n": "丹麦", "v": "denmark"}, {"n": "挪威", "v": "norway"}, {"n": "荷兰", "v": "netherlands"}, {"n": "伊朗", "v": "iran"}, {"n": "波兰", "v": "poland"}, {"n": "新加坡", "v": "singapore"}, {"n": "马来西亚", "v": "malaysia"}, {"n": "越南", "v": "vietnam"}, {"n": "菲律宾", "v": "philippines"}, {"n": "印度尼西亚", "v": "indonesia"}, {"n": "阿根廷", "v": "argentina"}, {"n": "南非", "v": "southafrica"}, {"n": "其他", "v": "other"}]}, {"key": "year", "name": "年份", "value": [{"n": "全部", "v": ""}, {"n": "2030", "v": "2030"}, {"n": "2027", "v": "2027"}, {"n": "2026", "v": "2026"}, {"n": "2025", "v": "2025"}, {"n": "2024", "v": "2024"}, {"n": "2023", "v": "2023"}, {"n": "2022", "v": "2022"}, {"n": "2021", "v": "2021"}, {"n": "2020", "v": "2020"}, {"n": "2019", "v": "2019"}]}], "series": [{"key": "sort", "name": "排序", "value": [{"n": "最新更新", "v": ""}, {"n": "豆瓣评分", "v": "rating"}, {"n": "近期热门", "v": "popular"}]}, {"key": "genre", "name": "分类", "value": [{"n": "全部", "v": ""}, {"n": "动作", "v": "action"}, {"n": "喜剧", "v": "comedy"}, {"n": "爱情", "v": "romance"}, {"n": "科幻", "v": "scifi"}, {"n": "悬疑", "v": "thriller"}, {"n": "剧情", "v": "drama"}, {"n": "恐怖", "v": "horror"}, {"n": "惊悚", "v": "suspense"}, {"n": "冒险", "v": "adventure"}, {"n": "战争", "v": "war"}, {"n": "历史", "v": "history"}, {"n": "传记", "v": "biography"}, {"n": "犯罪", "v": "crime"}, {"n": "西部", "v": "western"}, {"n": "奇幻", "v": "fantasy"}, {"n": "音乐", "v": "music"}, {"n": "歌舞", "v": "musical"}, {"n": "家庭", "v": "family"}, {"n": "运动", "v": "sport"}, {"n": "古装", "v": "costume"}, {"n": "武侠", "v": "martial"}, {"n": "都市", "v": "urban"}, {"n": "灾难", "v": "disaster"}, {"n": "纪录片", "v": "documentary"}, {"n": "动画", "v": "animation"}, {"n": "短片", "v": "short"}, {"n": "真人秀", "v": "realityshow"}, {"n": "脱口秀", "v": "talkshow"}, {"n": "黑色幽默", "v": "darkcomedy"}, {"n": "末日", "v": "apocalypse"}, {"n": "谍战", "v": "espionage"}, {"n": "职场", "v": "workplace"}, {"n": "校园", "v": "campus"}, {"n": "推理", "v": "mystery"}, {"n": "情色", "v": "erotic"}, {"n": "其他", "v": "other"}]}, {"key": "region", "name": "地区", "value": [{"n": "全部", "v": ""}, {"n": "中国", "v": "china"}, {"n": "美国", "v": "usa"}, {"n": "日本", "v": "japan"}, {"n": "韩国", "v": "korea"}, {"n": "英国", "v": "uk"}, {"n": "法国", "v": "france"}, {"n": "德国", "v": "germany"}, {"n": "印度", "v": "india"}, {"n": "意大利", "v": "italy"}, {"n": "西班牙", "v": "spain"}, {"n": "加拿大", "v": "canada"}, {"n": "澳大利亚", "v": "australia"}, {"n": "俄罗斯", "v": "russia"}, {"n": "泰国", "v": "thailand"}, {"n": "中国香港", "v": "hongkong"}, {"n": "中国台湾", "v": "taiwan"}, {"n": "中国澳门", "v": "macau"}, {"n": "巴西", "v": "brazil"}, {"n": "墨西哥", "v": "mexico"}, {"n": "土耳其", "v": "turkey"}, {"n": "瑞典", "v": "sweden"}, {"n": "丹麦", "v": "denmark"}, {"n": "挪威", "v": "norway"}, {"n": "荷兰", "v": "netherlands"}, {"n": "伊朗", "v": "iran"}, {"n": "波兰", "v": "poland"}, {"n": "新加坡", "v": "singapore"}, {"n": "马来西亚", "v": "malaysia"}, {"n": "越南", "v": "vietnam"}, {"n": "菲律宾", "v": "philippines"}, {"n": "印度尼西亚", "v": "indonesia"}, {"n": "阿根廷", "v": "argentina"}, {"n": "南非", "v": "southafrica"}, {"n": "其他", "v": "other"}]}, {"key": "year", "name": "年份", "value": [{"n": "全部", "v": ""}, {"n": "2030", "v": "2030"}, {"n": "2027", "v": "2027"}, {"n": "2026", "v": "2026"}, {"n": "2025", "v": "2025"}, {"n": "2024", "v": "2024"}, {"n": "2023", "v": "2023"}, {"n": "2022", "v": "2022"}, {"n": "2021", "v": "2021"}, {"n": "2020", "v": "2020"}, {"n": "2019", "v": "2019"}]}], "variety": [{"key": "sort", "name": "排序", "value": [{"n": "最新更新", "v": ""}, {"n": "豆瓣评分", "v": "rating"}, {"n": "近期热门", "v": "popular"}]}, {"key": "genre", "name": "分类", "value": [{"n": "全部", "v": ""}, {"n": "动作", "v": "action"}, {"n": "喜剧", "v": "comedy"}, {"n": "爱情", "v": "romance"}, {"n": "科幻", "v": "scifi"}, {"n": "悬疑", "v": "thriller"}, {"n": "剧情", "v": "drama"}, {"n": "恐怖", "v": "horror"}, {"n": "惊悚", "v": "suspense"}, {"n": "冒险", "v": "adventure"}, {"n": "战争", "v": "war"}, {"n": "历史", "v": "history"}, {"n": "传记", "v": "biography"}, {"n": "犯罪", "v": "crime"}, {"n": "西部", "v": "western"}, {"n": "奇幻", "v": "fantasy"}, {"n": "音乐", "v": "music"}, {"n": "歌舞", "v": "musical"}, {"n": "家庭", "v": "family"}, {"n": "运动", "v": "sport"}, {"n": "古装", "v": "costume"}, {"n": "武侠", "v": "martial"}, {"n": "都市", "v": "urban"}, {"n": "灾难", "v": "disaster"}, {"n": "纪录片", "v": "documentary"}, {"n": "动画", "v": "animation"}, {"n": "短片", "v": "short"}, {"n": "真人秀", "v": "realityshow"}, {"n": "脱口秀", "v": "talkshow"}, {"n": "黑色幽默", "v": "darkcomedy"}, {"n": "末日", "v": "apocalypse"}, {"n": "谍战", "v": "espionage"}, {"n": "职场", "v": "workplace"}, {"n": "校园", "v": "campus"}, {"n": "推理", "v": "mystery"}, {"n": "情色", "v": "erotic"}, {"n": "其他", "v": "other"}]}, {"key": "region", "name": "地区", "value": [{"n": "全部", "v": ""}, {"n": "中国", "v": "china"}, {"n": "美国", "v": "usa"}, {"n": "日本", "v": "japan"}, {"n": "韩国", "v": "korea"}, {"n": "英国", "v": "uk"}, {"n": "法国", "v": "france"}, {"n": "德国", "v": "germany"}, {"n": "印度", "v": "india"}, {"n": "意大利", "v": "italy"}, {"n": "西班牙", "v": "spain"}, {"n": "加拿大", "v": "canada"}, {"n": "澳大利亚", "v": "australia"}, {"n": "俄罗斯", "v": "russia"}, {"n": "泰国", "v": "thailand"}, {"n": "中国香港", "v": "hongkong"}, {"n": "中国台湾", "v": "taiwan"}, {"n": "中国澳门", "v": "macau"}, {"n": "巴西", "v": "brazil"}, {"n": "墨西哥", "v": "mexico"}, {"n": "土耳其", "v": "turkey"}, {"n": "瑞典", "v": "sweden"}, {"n": "丹麦", "v": "denmark"}, {"n": "挪威", "v": "norway"}, {"n": "荷兰", "v": "netherlands"}, {"n": "伊朗", "v": "iran"}, {"n": "波兰", "v": "poland"}, {"n": "新加坡", "v": "singapore"}, {"n": "马来西亚", "v": "malaysia"}, {"n": "越南", "v": "vietnam"}, {"n": "菲律宾", "v": "philippines"}, {"n": "印度尼西亚", "v": "indonesia"}, {"n": "阿根廷", "v": "argentina"}, {"n": "南非", "v": "southafrica"}, {"n": "其他", "v": "other"}]}, {"key": "year", "name": "年份", "value": [{"n": "全部", "v": ""}, {"n": "2030", "v": "2030"}, {"n": "2027", "v": "2027"}, {"n": "2026", "v": "2026"}, {"n": "2025", "v": "2025"}, {"n": "2024", "v": "2024"}, {"n": "2023", "v": "2023"}, {"n": "2022", "v": "2022"}, {"n": "2021", "v": "2021"}, {"n": "2020", "v": "2020"}, {"n": "2019", "v": "2019"}]}], "anime": [{"key": "sort", "name": "排序", "value": [{"n": "最新更新", "v": ""}, {"n": "豆瓣评分", "v": "rating"}, {"n": "近期热门", "v": "popular"}]}, {"key": "genre", "name": "分类", "value": [{"n": "全部", "v": ""}, {"n": "动作", "v": "action"}, {"n": "喜剧", "v": "comedy"}, {"n": "爱情", "v": "romance"}, {"n": "科幻", "v": "scifi"}, {"n": "悬疑", "v": "thriller"}, {"n": "剧情", "v": "drama"}, {"n": "恐怖", "v": "horror"}, {"n": "惊悚", "v": "suspense"}, {"n": "冒险", "v": "adventure"}, {"n": "战争", "v": "war"}, {"n": "历史", "v": "history"}, {"n": "传记", "v": "biography"}, {"n": "犯罪", "v": "crime"}, {"n": "西部", "v": "western"}, {"n": "奇幻", "v": "fantasy"}, {"n": "音乐", "v": "music"}, {"n": "歌舞", "v": "musical"}, {"n": "家庭", "v": "family"}, {"n": "运动", "v": "sport"}, {"n": "古装", "v": "costume"}, {"n": "武侠", "v": "martial"}, {"n": "都市", "v": "urban"}, {"n": "灾难", "v": "disaster"}, {"n": "纪录片", "v": "documentary"}, {"n": "动画", "v": "animation"}, {"n": "短片", "v": "short"}, {"n": "真人秀", "v": "realityshow"}, {"n": "脱口秀", "v": "talkshow"}, {"n": "黑色幽默", "v": "darkcomedy"}, {"n": "末日", "v": "apocalypse"}, {"n": "谍战", "v": "espionage"}, {"n": "职场", "v": "workplace"}, {"n": "校园", "v": "campus"}, {"n": "推理", "v": "mystery"}, {"n": "情色", "v": "erotic"}, {"n": "其他", "v": "other"}]}, {"key": "region", "name": "地区", "value": [{"n": "全部", "v": ""}, {"n": "中国", "v": "china"}, {"n": "美国", "v": "usa"}, {"n": "日本", "v": "japan"}, {"n": "韩国", "v": "korea"}, {"n": "英国", "v": "uk"}, {"n": "法国", "v": "france"}, {"n": "德国", "v": "germany"}, {"n": "印度", "v": "india"}, {"n": "意大利", "v": "italy"}, {"n": "西班牙", "v": "spain"}, {"n": "加拿大", "v": "canada"}, {"n": "澳大利亚", "v": "australia"}, {"n": "俄罗斯", "v": "russia"}, {"n": "泰国", "v": "thailand"}, {"n": "中国香港", "v": "hongkong"}, {"n": "中国台湾", "v": "taiwan"}, {"n": "中国澳门", "v": "macau"}, {"n": "巴西", "v": "brazil"}, {"n": "墨西哥", "v": "mexico"}, {"n": "土耳其", "v": "turkey"}, {"n": "瑞典", "v": "sweden"}, {"n": "丹麦", "v": "denmark"}, {"n": "挪威", "v": "norway"}, {"n": "荷兰", "v": "netherlands"}, {"n": "伊朗", "v": "iran"}, {"n": "波兰", "v": "poland"}, {"n": "新加坡", "v": "singapore"}, {"n": "马来西亚", "v": "malaysia"}, {"n": "越南", "v": "vietnam"}, {"n": "菲律宾", "v": "philippines"}, {"n": "印度尼西亚", "v": "indonesia"}, {"n": "阿根廷", "v": "argentina"}, {"n": "南非", "v": "southafrica"}, {"n": "其他", "v": "other"}]}, {"key": "year", "name": "年份", "value": [{"n": "全部", "v": ""}, {"n": "2030", "v": "2030"}, {"n": "2027", "v": "2027"}, {"n": "2026", "v": "2026"}, {"n": "2025", "v": "2025"}, {"n": "2024", "v": "2024"}, {"n": "2023", "v": "2023"}, {"n": "2022", "v": "2022"}, {"n": "2021", "v": "2021"}, {"n": "2020", "v": "2020"}, {"n": "2019", "v": "2019"}]}]};
+
+function decode(s) {
+    return String(s || "").replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ")
+        .replace(/&#(\d+);/g, function (_, n) { return String.fromCharCode(+n); })
+        .replace(/&amp;/g, "&").trim();
+}
+function stripTags(s) { return decode(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim(); }
+function errText(e) { return String((e && e.message) || e || "未知错误").slice(0, 300); }
+function diagItem(stage, e) {
+    return {vod_id: "ddys-diag", vod_name: "⚠ 低端影视请求失败（截图发我）", vod_pic: "",
+        vod_remarks: stage + ": " + errText(e)};
+}
+function diagPage(pg, stage, e) {
+    return {page: pg, pagecount: 1, limit: 24, total: 1, list: [diagItem(stage, e)]};
+}
+function emptyPage(pg) { return {page: pg, pagecount: 1, limit: 24, total: 0, list: []}; }
+function parseExtend(extend) {
+    if (!extend) return {};
+    if (typeof extend === "string") { try { return JSON.parse(extend); } catch (e) { return {}; } }
+    return extend;
+}
+function pageResult(list, pg) {
+    const full = list.length >= 24;
+    return {page: pg, pagecount: full ? 999 : pg, limit: 24, total: full ? 999 * 24 : (pg - 1) * 24 + list.length, list: list};
+}
+async function fetchPage(path, budgetMs) {
+    const deadline = Date.now() + (budgetMs || 8000);
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    let lastErr = null;
+    for (let i = 0; i < hosts.length; i++) {
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
+        try {
+            const r = await httpFull(hosts[i] + path, {
+                headers: DOC_HEADERS,
+                timeout: Math.max(700, Math.min(remain, Math.ceil(remain / (hosts.length - i)) + 800))
+            });
+            if (r.code >= 400) throw new Error("HTTP " + r.code + " " + hosts[i]);
+            if (!r.content || r.content.length < 500) throw new Error("空响应 len=" + (r.content || "").length + " " + hosts[i]);
+            if (r.content.indexOf("movie-card") < 0 && r.content.indexOf("switchSource") < 0 && path.indexOf("/search") !== 0)
+                throw new Error("无内容标记 " + hosts[i]);
+            goodHost = hosts[i];
+            return {html: r.content, host: hosts[i]};
+        } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("请求失败");
+}
+function parseCards(html) {
+    const list = [], seen = {};
+    const re = /<a\s+href="\/(movie|series|variety|anime)\/([a-z0-9][a-z0-9\-]*)"[^>]*class="block relative overflow-hidden/g;
+    let m;
+    while ((m = re.exec(html))) {
+        const id = m[1] + "/" + m[2];
+        if (seen[id]) continue;
+        const seg = html.slice(m.index, m.index + 2600);
+        const img = /<img\s+src="([^"]+)"\s+alt="([^"]*)"/.exec(seg);
+        const title = /<h3[^>]*>\s*<a[^>]*>\s*([^<]+)/.exec(seg);
+        const name = decode(title ? title[1] : (img ? img[2] : ""));
+        if (!name) continue;
+        seen[id] = 1;
+        const meta = /text-xs text-gray-500[^>]*>\s*([^<]+)/.exec(seg);
+        const online = /在线：(\d+)/.exec(seg);
+        const score = /poster-badge badge-top-right">\s*([\d.]+)/.exec(seg);
+        let remarks = meta ? decode(meta[1]) : "";
+        if (score) remarks += (remarks ? " · " : "") + "★" + score[1];
+        if (online) remarks += (remarks ? " · " : "") + "在线" + online[1];
+        list.push({vod_id: id, vod_name: name, vod_pic: img ? img[1] : "", vod_remarks: remarks});
+    }
+    return list;
+}
+function parseDetail(html, vid) {
+    const h1 = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html);
+    let name = h1 ? stripTags(h1[1].split("<span")[0]) : vid;
+    const cover = /<img[^>]+src="(https:\/\/img\.[^"]+)"[^>]*alt="[^"]*"/.exec(html);
+    const text = stripTags(html.replace(/<script[\s\S]*?<\/script>/g, " "));
+    const meta = /(\d{4})\s*·\s*([^·]{1,20}?)\s*·\s*([^\s]{1,30}?)(?:\s|豆瓣)/.exec(text);
+    const director = /导演：\s*([^\s]+(?:\s*\/\s*[^\s]+)*?)\s+主演：/.exec(text);
+    const actor = /主演：\s*(.+?)\s+(?:分享|剧情介绍)/.exec(text);
+    const intro = /剧情介绍<\/h2>[\s\S]*?<div class="prose[^"]*">([\s\S]*?)<\/div>/.exec(html);
+    // 播放源: switchSource(id, "ep$url#...", "m3u8") 按钮, 按 url 去重
+    const lines = [], seenUrl = {};
+    const re = /switchSource\(\d+,\s*(?:&quot;|")((?:\\.|[^"\\])*)(?:&quot;|"),\s*(?:&quot;|")([^"&]*)(?:&quot;|")\)'[^>]*>\s*([^<]+)/g;
+    let m;
+    while ((m = re.exec(html))) {
+        let raw = "";
+        try { raw = JSON.parse('"' + m[1] + '"'); } catch (e) { continue; }
+        if (!raw || seenUrl[raw]) continue;
+        seenUrl[raw] = 1;
+        const label = decode(m[3]) || ("播放源" + (lines.length + 1));
+        const eps = [];
+        raw.split("#").forEach(function (part) {
+            const i = part.indexOf("$");
+            if (i > 0) eps.push(part.slice(0, i).trim() + "$" + encodeURIComponent(part.slice(i + 1).trim()));
+            else if (/^https?:\/\//.test(part.trim())) eps.push("播放$" + encodeURIComponent(part.trim()));
+        });
+        if (eps.length) lines.push({name: label, url: eps.join("#")});
+    }
+    if (!lines.length) throw new Error("详情无在线播放源(可能只有网盘)");
+    return {
+        vod_id: vid, vod_name: name, vod_pic: cover ? cover[1] : "",
+        vod_year: meta ? meta[1] : "", vod_area: meta ? meta[2].trim() : "",
+        vod_class: meta ? meta[3].trim() : "",
+        vod_director: director ? director[1].trim() : "",
+        vod_actor: actor ? actor[1].trim().slice(0, 300) : "",
+        vod_content: intro ? stripTags(intro[1]).slice(0, 2000) : "",
+        vod_remarks: lines.length + "条线路",
+        vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
+        vod_play_url: lines.map(function (l) { return l.url; }).join("$$$")
+    };
+}
+const logic = {
+    async homeContent() { return {class: CLASSES, filters: FILTERS}; },
+    async homeVideoContent() {
+        try {
+            const r = await fetchPage("/movie", 6000);
+            return {list: parseCards(r.html)};
+        } catch (e) { return {list: [diagItem("主页", e)]}; }
+    },
+    async categoryContent(tid, pg, filter, extend) {
+        const page = Math.max(1, parseInt(pg) || 1);
+        const ext = parseExtend(extend);
+        const type = /^(movie|series|variety|anime)$/.test(String(tid)) ? String(tid) : "movie";
+        let path;
+        if (ext.genre) path = "/" + type + "/genre/" + encodeURIComponent(ext.genre);
+        else if (ext.region) path = "/" + type + "/region/" + encodeURIComponent(ext.region);
+        else if (ext.year) path = "/" + type + "/year/" + encodeURIComponent(ext.year);
+        else if (ext.sort) path = "/" + encodeURIComponent(ext.sort) + "/" + type;
+        else path = "/" + type;
+        if (page > 1) path += "/page/" + page;
+        try {
+            const r = await fetchPage(path, 8000);
+            const list = parseCards(r.html);
+            if (!list.length && page === 1) throw new Error("分类空列表 " + path);
+            return pageResult(list, page);
+        } catch (e) { return diagPage(page, "分类", e); }
+    },
+    async detailContent(ids) {
+        const vid = String(Array.isArray(ids) ? ids[0] : ids || "").trim();
+        try {
+            if (vid === "ddys-diag") throw new Error("诊断条目: 上一页请求失败, 见备注");
+            if (!/^(movie|series|variety|anime)\/[a-z0-9][a-z0-9\-]*$/.test(vid)) throw new Error("详情id非法: " + vid);
+            const r = await fetchPage("/" + vid, 8000);
+            return {list: [parseDetail(r.html, vid)]};
+        } catch (e) {
+            const d = diagItem("详情", e);
+            d.vod_content = d.vod_remarks;
+            d.vod_play_from = "诊断";
+            d.vod_play_url = "失败$ddys-diag";
+            return {list: [d]};
+        }
+    },
+    async searchContent(wd, quick, pg) {
+        const keyword = String(wd || "").trim();
+        const page = Math.max(1, parseInt(pg) || 1);
+        if (!keyword || page > 1) return emptyPage(page);
+        const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
+        try {
+            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 4500);
+            const list = parseCards(r.html);
+            return {page: 1, pagecount: 1, limit: 24, total: list.length, list: list};
+        } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
+    },
+    async playerContent(flag, id) {
+        try {
+            const url = decodeURIComponent(String(id || ""));
+            if (!/^https?:\/\/[^\s#]+\.(m3u8|mp4)(\?[^\s#]*)?$/i.test(url))
+                throw new Error("播放地址非法: " + url.slice(0, 120));
+            const header = {"User-Agent": UA, "Referer": goodHost + "/"};
+            // 线路1常已失效(403/404): 先探活快速失败提示切备用, 探活超时/其它状态不拦截
+            if (/\.m3u8(\?|$)/i.test(url)) {
+                try {
+                    const r = await httpFull(url, {headers: header, timeout: 3500});
+                    if (r.code === 403 || r.code === 404 || r.code === 410)
+                        throw new Error("该播放源已失效 HTTP " + r.code);
+                } catch (e) {
+                    if (/已失效/.test(errText(e))) throw e;
+                }
+            }
+            return {parse: 0, jx: 0, url: url, header: header};
+        } catch (e) {
+            return {parse: 0, jx: 0, url: "",
+                msg: "低端影视播放失败: " + errText(e) + "，请切备用播放源/换源"};
+        }
+    },
+    proxy() {
+        return [200, "image/png",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+            {"Cache-Control": "no-store"}, 1];
+    }
+};
+export default dual(logic);
