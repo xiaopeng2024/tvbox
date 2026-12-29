@@ -12,15 +12,15 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
 
-配置带 `sites`（10 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
+配置带 `sites`（11 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
 
 ## 直播（2026-12-30 新增）
 
 主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 460 频道/707 线路（2026-12-30 按要求删虎牙一起看组 37 频道/37 线路）、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
 
-## 源列表（10 个，更新于 2026-12-30）
+## 源列表（11 个，更新于 2026-12-30）
 
-加载顺序：看片狂人第一，拾光影视第二，低端影视第三，爱追剧影视第四，番茄酱影视第五，奈菲影视第六，4K影视第七，NO视频第八，厂长资源第九，苹果影视第十（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
+加载顺序：多乐影院第一，看片狂人第二，拾光影视第三，低端影视第四，爱追剧影视第五，番茄酱影视第六，奈菲影视第七，4K影视第八，NO视频第九，厂长资源第十，苹果影视第十一（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
 
 切源/搜索预算（2026-12-29）：四源 searchContent 总预算 5 秒封顶，quickSearch（切源）失败回空列表让面板打开（厂长三条搜索路径共享 deadline、NO视频 CF 镜像轮换封顶、苹果双域名 deadline），普通搜索失败仍回诊断。
 
