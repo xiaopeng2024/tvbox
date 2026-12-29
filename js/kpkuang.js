@@ -1,0 +1,355 @@
+// 看片狂人 kpkuang.fyi TVBox JS 源 v1
+// MacCMS 站: 大类 电影/连续剧/动漫/综艺/短剧, 子类/年份/地区/排序筛选嵌套
+// 列表走 /vodtype/{id}/ 卡片切片分页(vodshow 对部分出口 CF 验证, 筛选时先试 vodshow 失败回退)
+// 搜索走站点 kpdata esearch 接口; 播放走 vodplay?embed=1 配置直链, iframe 线嗅探
+// 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player≤9.5s
+import {dual, httpFull} from "../lib/dual.js";
+
+const HOSTS = ["https://kpkuang.fyi", "https://www.kpkuang.us", "https://www.kpkuang.cfd"];
+const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
+let goodHost = HOSTS[0];
+let lastAttempts = "";
+
+const CLASSES = [
+    {type_id: "1", type_name: "电影"},
+    {type_id: "2", type_name: "连续剧"},
+    {type_id: "4", type_name: "动漫"},
+    {type_id: "3", type_name: "综艺"},
+    {type_id: "37", type_name: "短剧"}
+];
+function subFilter(pairs) {
+    return {key: "sub", name: "类型", value: [{n: "全部", v: ""}].concat(
+        pairs.map(function (p) { return {n: p[1], v: p[0]}; }))};
+}
+const YEAR = {key: "year", name: "年份", value: [{n: "全部", v: ""}].concat(
+    [2026,2025,2024,2023,2022,2021,2020,2019,2018,2017].map(function (y) {
+        return {n: String(y), v: String(y)}; }))};
+const AREA = {key: "area", name: "地区", value: [{n: "全部", v: ""}].concat(
+    ["中国大陆","香港","台湾","美国","法国","英国","日本","韩国","德国","泰国"].map(function (a) {
+        return {n: a, v: a}; }))};
+const SORT = {key: "by", name: "排序", value: [
+    {n: "默认", v: ""}, {n: "月热门", v: "hits_month"}]};
+const FILTERS = {
+    "1": [subFilter([["6","动作片"],["7","喜剧片"],["8","爱情片"],["9","科幻片"],["10","恐怖片"],
+        ["11","剧情片"],["12","战争片"],["31","动画片"],["29","纪录片"],["26","考驾照"]]), YEAR, AREA, SORT],
+    "2": [subFilter([["13","国产剧"],["14","港剧"],["15","日剧"],["16","欧美剧"],["23","韩剧"],
+        ["22","越南剧"],["21","泰剧"],["30","海外剧"],["20","台剧"]]), YEAR, AREA, SORT],
+    "4": [YEAR, AREA, SORT],
+    "3": [YEAR, AREA, SORT],
+    "37": [subFilter([["46","有声动漫"],["45","成长逆袭"],["44","女频恋爱"],["43","反转爽剧"],
+        ["42","古装仙侠"],["41","年代穿越"],["40","脑洞悬疑"],["39","现代都市"],["36","爽文短剧"]]), YEAR, AREA, SORT]
+};
+
+function decode(s) {
+    return String(s || "")
+        .replace(/&#(\d+);/g, function (m, n) { return String.fromCharCode(+n); })
+        .replace(/&#x([0-9a-f]+);/gi, function (m, n) { return String.fromCharCode(parseInt(n, 16)); })
+        .replace(/&quot;/g, "\"").replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").trim();
+}
+function stripTags(s) { return decode(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim(); }
+function attr(tag, name) {
+    const m = new RegExp("(?:^|[\\s<])" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))", "i").exec(tag || "");
+    return m ? decode(m[1] != null ? m[1] : (m[2] != null ? m[2] : (m[3] || ""))) : "";
+}
+function errText(e) {
+    const s = String(e && e.message || e || "未知错误");
+    return (s.length > 140 ? s.slice(0, 140) : s) + (lastAttempts ? " [" + lastAttempts + "]" : "");
+}
+function diagItem(stage, e) {
+    return {vod_id: "kpkuang-diag", vod_name: "⚠ 看片狂人请求失败（截图发我）",
+        vod_pic: "", vod_remarks: stage + ": " + errText(e)};
+}
+function diagPage(pg, stage, e) {
+    return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 40, total: 1};
+}
+function emptyPage(pg) {
+    const page = Math.max(1, parseInt(pg) || 1);
+    return {list: [], page: page, pagecount: page, limit: 40, total: 0};
+}
+function parseExtend(extend) {
+    if (!extend) return {};
+    if (typeof extend === "string") {
+        try { return JSON.parse(extend) || {}; } catch (e) { return {}; }
+    }
+    return extend;
+}
+function absUrl(u, host) {
+    u = decode(u || "");
+    if (!u || u.indexOf("data:") === 0) return "";
+    if (/^https?:\/\//i.test(u)) return u;
+    if (u.indexOf("//") === 0) return "https:" + u;
+    if (u.charAt(0) === "/") return host + u;
+    return host + "/" + u;
+}
+function garbled(s) {
+    const head = String(s || "").slice(0, 260);
+    let bad = 0;
+    for (let i = 0; i < head.length; i++) {
+        const c = head.charCodeAt(i);
+        if (c === 0xFFFD || (c < 32 && c !== 10 && c !== 13 && c !== 9)) bad++;
+    }
+    return bad > 4;
+}
+async function fetchPage(path, budgetMs, refererPath) {
+    const deadline = Date.now() + (budgetMs || 8000);
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const attempts = [];
+    let lastErr = null;
+    for (let i = 0; i < hosts.length; i++) {
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
+        const t0 = Date.now();
+        try {
+            const headers = {"User-Agent": UA, "Accept-Encoding": "identity",
+                "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                "Accept-Language": "zh-CN,zh;q=0.9",
+                "Referer": hosts[i] + (refererPath || "/")};
+            let r = await httpFull(hosts[i] + path, {headers: headers, timeout: Math.max(700, remain)});
+            if (r.code < 400 && garbled(r.content)) {
+                const h2 = Object.assign({}, headers); delete h2["Accept-Encoding"];
+                r = await httpFull(hosts[i] + path, {headers: h2, timeout: Math.max(700, deadline - Date.now())});
+            }
+            attempts.push(hosts[i].replace("https://", "") + ":" + r.code + "/" + (Date.now() - t0) + "ms");
+            if (r.code >= 400) throw new Error("HTTP " + r.code);
+            if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
+            if (/Just a moment|challenge-platform/.test(r.content.slice(0, 3000)) &&
+                r.content.indexOf("voddetail") < 0) throw new Error("CF验证页");
+            goodHost = hosts[i];
+            lastAttempts = attempts.join(" ");
+            return {html: r.content, host: hosts[i]};
+        } catch (e) {
+            if (attempts.length === i) attempts.push(hosts[i].replace("https://", "") + ":" + errText(e).slice(0, 40));
+            lastErr = e;
+        }
+    }
+    lastAttempts = attempts.join(" ");
+    throw lastErr || new Error("请求失败");
+}
+function parseCards(html, host) {
+    const list = [], seen = {};
+    const re = /<article class="anime-blog al-card[^"]*">([\s\S]*?)<\/article>/gi;
+    let m;
+    while ((m = re.exec(html))) {
+        const seg = m[1];
+        const idM = /href="\/voddetail\/(\d+)\.html"/.exec(seg);
+        if (!idM || seen[idM[1]]) continue;
+        const imgM = /<img\b[^>]*>/i.exec(seg);
+        let pic = "";
+        if (imgM) {
+            pic = absUrl(attr(imgM[0], "data-src") || attr(imgM[0], "src"), host);
+            if (pic.indexOf("placeholder") >= 0) pic = "";
+        }
+        let name = "";
+        const tM = /al-card-title[^>]*>(?:<a[^>]*>)?([^<]+)/.exec(seg);
+        if (tM) name = decode(tM[1]);
+        if (!name) {
+            const aM = /aria-label="([^"]+)的更多操作"/.exec(seg);
+            if (aM) name = decode(aM[1]);
+        }
+        if (!name) continue;
+        seen[idM[1]] = 1;
+        const rM = /al-remarks[^>]*>\s*([^<]{1,40}?)\s*</.exec(seg);
+        const yM = /text-box[^>]*>\s*(\d{4})\s*</.exec(seg);
+        list.push({vod_id: idM[1], vod_name: name, vod_pic: pic,
+            vod_remarks: rM ? decode(rM[1]) : (yM ? yM[1] : "")});
+    }
+    return list;
+}
+function b64decode(s) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "", buf = 0, bits = 0;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charAt(i);
+        if (c === "=") break;
+        const v = chars.indexOf(c);
+        if (v < 0) continue;
+        buf = (buf << 6) | v; bits += 6;
+        if (bits >= 8) { bits -= 8; out += String.fromCharCode((buf >> bits) & 0xFF); }
+    }
+    try { return decodeURIComponent(escape(out)); } catch (e) { return out; }
+}
+function parseDetail(html, vid, host) {
+    const nameM = /<h1[^>]*>([^<]+)<\/h1>/.exec(html);
+    const name = nameM ? decode(nameM[1]) : ("看片狂人 " + vid);
+    let pic = "";
+    const imgM = /<img[^>]*class="al-poster"[^>]*>/i.exec(html) || /<img[^>]*data-image-sources[^>]*>/i.exec(html);
+    if (imgM) pic = absUrl(attr(imgM[0], "data-src") || attr(imgM[0], "src"), host);
+    const lines = [];
+    const panelRe = /id="al-line-\d+"[^>]*data-label="([^"]+)"[^>]*data-total="(\d+)"[^>]*>([\s\S]*?)(?=id="al-line-\d+"|<\/section>)/gi;
+    let pm;
+    while ((pm = panelRe.exec(html))) {
+        const eps = [], seenEp = {};
+        const epRe = /<a class="al-episode" href="\/vodplay\/(\d+)-(\d+)-(\d+)\.html"[^>]*>([\s\S]*?)<\/a>/gi;
+        let em;
+        while ((em = epRe.exec(pm[3]))) {
+            const key = em[2] + "-" + em[3];
+            if (seenEp[key]) continue;
+            seenEp[key] = 1;
+            let epName = stripTags(em[4]).replace(/\s*\d+ 个服务器.*$/, "").trim();
+            if (!epName) epName = "第" + em[3] + "集";
+            eps.push(epName.replace(/[$#]/g, " ") + "$" + vid + "|" + em[2] + "|" + em[3]);
+        }
+        const total = parseInt(pm[2]) || eps.length;
+        if (eps.length && total > eps.length) {
+            const sids = {};
+            eps.forEach(function (e) { sids[e.split("|")[1]] = 1; });
+            const sidKeys = Object.keys(sids);
+            if (sidKeys.length === 1) {
+                const nameByNid = {};
+                eps.forEach(function (e) {
+                    const p = e.split("$"); nameByNid[p[1].split("|")[2]] = p[0];
+                });
+                const full = [];
+                const cap = Math.min(total, 1500);
+                for (let n = 1; n <= cap; n++)
+                    full.push((nameByNid[n] || ("第" + n + "集")) + "$" + vid + "|" + sidKeys[0] + "|" + n);
+                lines.push({name: decode(pm[1]), eps: full});
+            } else lines.push({name: decode(pm[1]), eps: eps});
+        } else if (eps.length) lines.push({name: decode(pm[1]), eps: eps});
+    }
+    if (!lines.length) {
+        const eps = [], seenEp = {};
+        const epRe = /href="\/vodplay\/(\d+)-(\d+)-(\d+)\.html"/gi;
+        let em;
+        while ((em = epRe.exec(html))) {
+            if (em[2] === "0" && em[3] === "0") continue;
+            const key = em[2] + "-" + em[3];
+            if (seenEp[key]) continue;
+            seenEp[key] = 1;
+            eps.push("播放" + (eps.length + 1) + "$" + vid + "|" + em[2] + "|" + em[3]);
+        }
+        if (eps.length) lines.push({name: "在线播放", eps: eps});
+    }
+    lines.sort(function (a, b) {
+        const av = /VIP解析/.test(a.name) ? 1 : 0, bv = /VIP解析/.test(b.name) ? 1 : 0;
+        return av - bv;
+    });
+    const descM = /简介\s*<\/[^>]+>([\s\S]{0,600}?)<section/.exec(html);
+    return {
+        vod_id: vid, vod_name: name, vod_pic: pic,
+        vod_remarks: "", vod_content: descM ? stripTags(descM[1]).slice(0, 500) : "",
+        vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
+        vod_play_url: lines.map(function (l) { return l.eps.join("#"); }).join("$$$")
+    };
+}
+const logic = {
+    async homeContent() {
+        return {class: CLASSES, filters: FILTERS};
+    },
+    async homeVideoContent() {
+        return {list: []};
+    },
+    async categoryContent(tid, pg, filter, extend) {
+        const page = Math.max(1, parseInt(pg) || 1);
+        const ext = parseExtend(extend);
+        const id = ext.sub ? String(ext.sub) : String(tid || "1");
+        try {
+            let list = null;
+            if (ext.year || ext.area || ext.by) {
+                const qs = [];
+                if (ext.year) qs.push("year=" + encodeURIComponent(ext.year));
+                if (ext.area) qs.push("area=" + encodeURIComponent(ext.area));
+                if (ext.by) qs.push("by=" + encodeURIComponent(ext.by));
+                try {
+                    const r = await fetchPage("/vodshow/" + id + ".html?" + qs.join("&"),
+                        6000, "/vodtype/" + id + "/");
+                    const got = parseCards(r.html, r.host);
+                    if (got.length) list = got;
+                } catch (e) { list = null; }
+            }
+            if (!list) {
+                const r = await fetchPage("/vodtype/" + id + "/", 7000, "/");
+                list = parseCards(r.html, r.host);
+            }
+            if (!list.length && page === 1) throw new Error("分类空列表 id=" + id);
+            const size = 40;
+            const slice = list.slice((page - 1) * size, page * size);
+            const hasMore = list.length > page * size;
+            return {list: slice, page: page, pagecount: hasMore ? 999 : page,
+                limit: size, total: hasMore ? 999 * size : list.length};
+        } catch (e) { return diagPage(page, "分类", e); }
+    },
+    async detailContent(ids) {
+        const vid = String(Array.isArray(ids) ? ids[0] : ids || "").trim();
+        try {
+            if (!/^\d+$/.test(vid)) throw new Error("详情id非法: " + vid);
+            const r = await fetchPage("/voddetail/" + vid + ".html", 8000, "/");
+            const d = parseDetail(r.html, vid, r.host);
+            if (!d.vod_play_url) throw new Error("详情无播放线路");
+            return {list: [d]};
+        } catch (e) {
+            const d = diagItem("详情", e);
+            d.vod_content = d.vod_remarks;
+            d.vod_play_from = "诊断";
+            d.vod_play_url = "失败$kpkuang-diag";
+            return {list: [d]};
+        }
+    },
+    async searchContent(wd, quick, pg) {
+        const keyword = String(wd || "").trim();
+        const page = Math.max(1, parseInt(pg) || 1);
+        if (!keyword) return emptyPage(page);
+        const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
+        try {
+            const url = "https://kpdata.flixfiend.top/esearch/index?kw=" +
+                encodeURIComponent(keyword) + "&callback=cb&ts=" + Date.now();
+            const r = await httpFull(url, {timeout: 4500, headers: {
+                "User-Agent": UA, "Accept-Encoding": "identity",
+                "Referer": goodHost + "/"}});
+            if (r.code >= 400) throw new Error("HTTP " + r.code);
+            const jm = /\{[\s\S]*\}/.exec(r.content || "");
+            if (!jm) throw new Error("搜索空响应");
+            const j = JSON.parse(jm[0]);
+            const arr = j.js ? JSON.parse(b64decode(j.js)) : [];
+            const list = arr.map(function (it) {
+                const d = it.data || {};
+                return {vod_id: String(it.id), vod_name: d.vod_name || "",
+                    vod_pic: d.vod_douban_cover || d.vod_imdb_poster ||
+                        absUrl(d.vod_pic || "", goodHost),
+                    vod_remarks: [d.vod_year, d.vod_area].filter(Boolean).join(" ")};
+            }).filter(function (v) { return v.vod_name; });
+            const size = 40;
+            const slice = list.slice((page - 1) * size, page * size);
+            return {list: slice, page: page,
+                pagecount: list.length > page * size ? 999 : page,
+                limit: size, total: list.length};
+        } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
+    },
+    async playerContent(flag, id) {
+        try {
+            const parts = String(id || "").split("|");
+            if (parts.length !== 3 || !parts.every(function (p) { return /^\d+$/.test(p); }))
+                throw new Error("选集id非法: " + id);
+            const path = "/vodplay/" + parts[0] + "-" + parts[1] + "-" + parts[2] + ".html?embed=1";
+            const r = await fetchPage(path, 9000, "/voddetail/" + parts[0] + ".html");
+            const cm = /id="al-playback-config"[^>]*>([\s\S]*?)<\/script>/.exec(r.html);
+            if (!cm) throw new Error("播放配置缺失");
+            const cfg = JSON.parse(cm[1]);
+            if (cfg.url) {
+                return {parse: /\.(m3u8|mp4|flv)(\?|$)/i.test(cfg.url) ? 0 : 1, jx: 0, url: cfg.url,
+                    header: {"User-Agent": UA, "Referer": r.host + "/"}};
+            }
+            if (cfg.frameUrl) {
+                const um = /[?&]url=([^&]+)/.exec(cfg.frameUrl);
+                if (um) {
+                    return {parse: 0, jx: 0, url: decodeURIComponent(um[1]),
+                        header: {"User-Agent": UA, "Referer": r.host + "/"}};
+                }
+                return {parse: 1, jx: 0, url: cfg.frameUrl,
+                    header: {"User-Agent": UA, "Referer": r.host + "/"}};
+            }
+            throw new Error("播放地址为空");
+        } catch (e) {
+            return {parse: 0, jx: 0, url: "",
+                msg: "看片狂人播放失败(10s内): " + errText(e) + "，请切备用线路/换源"};
+        }
+    },
+    proxy() {
+        return [200, "image/png",
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+            {"Cache-Control": "no-store"}, 1];
+    }
+};
+
+export default dual(logic);

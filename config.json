@@ -1,6 +1,16 @@
 {
   "sites": [
     {
+      "key": "kpkuang",
+      "name": "看片狂人",
+      "type": 3,
+      "api": "./js/kpkuang.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
       "key": "time1080",
       "name": "拾光影视",
       "type": 3,
