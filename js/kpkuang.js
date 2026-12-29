@@ -1,14 +1,15 @@
-// 看片狂人 kpkuang.fyi TVBox JS 源 v1
+// 看片狂人 kpkuang.fyi TVBox JS 源 v2 线路按实测排序+探活切线+cfd备用
 // MacCMS 站: 大类 电影/连续剧/动漫/综艺/短剧, 子类/年份/地区/排序筛选嵌套
 // 列表走 /vodtype/{id}/ 卡片切片分页(vodshow 对部分出口 CF 验证, 筛选时先试 vodshow 失败回退)
 // 搜索走站点 kpdata esearch 接口; 播放走 vodplay?embed=1 配置直链, iframe 线嗅探
 // 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player≤9.5s
 import {dual, httpFull} from "../lib/dual.js";
 
-const HOSTS = ["https://kpkuang.fyi", "https://www.kpkuang.us", "https://www.kpkuang.cfd"];
+const HOSTS = ["https://kpkuang.fyi", "https://www.kpkuang.cfd", "https://kpkuang.cfd", "https://www.kpkuang.us", "https://kpkuang.us"];
 const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 let goodHost = HOSTS[0];
 let lastAttempts = "";
+const lineCache = {};
 
 const CLASSES = [
     {type_id: "1", type_name: "电影"},
@@ -96,7 +97,7 @@ async function fetchPage(path, budgetMs, refererPath) {
     const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
     const attempts = [];
     let lastErr = null;
-    for (let i = 0; i < hosts.length; i++) {
+    for (let round = 0; round < 2; round++) for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
         if (remain < 700) break;
         const t0 = Date.now();
@@ -105,21 +106,21 @@ async function fetchPage(path, budgetMs, refererPath) {
                 "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
                 "Accept-Language": "zh-CN,zh;q=0.9",
                 "Referer": hosts[i] + (refererPath || "/")};
-            let r = await httpFull(hosts[i] + path, {headers: headers, timeout: Math.max(700, remain)});
+            let r = await httpFull(hosts[i] + path, {headers: headers, timeout: Math.max(700, Math.min(remain, 3000))});
             if (r.code < 400 && garbled(r.content)) {
                 const h2 = Object.assign({}, headers); delete h2["Accept-Encoding"];
-                r = await httpFull(hosts[i] + path, {headers: h2, timeout: Math.max(700, deadline - Date.now())});
+                r = await httpFull(hosts[i] + path, {headers: h2, timeout: Math.max(700, Math.min(deadline - Date.now(), 3000))});
             }
             attempts.push(hosts[i].replace("https://", "") + ":" + r.code + "/" + (Date.now() - t0) + "ms");
             if (r.code >= 400) throw new Error("HTTP " + r.code);
             if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
             if (/Just a moment|challenge-platform/.test(r.content.slice(0, 3000)) &&
-                r.content.indexOf("voddetail") < 0) throw new Error("CF验证页");
+                r.content.indexOf("voddetail") < 0 && r.content.indexOf("al-playback-config") < 0 && r.content.indexOf("al-card") < 0) throw new Error("CF验证页");
             goodHost = hosts[i];
             lastAttempts = attempts.join(" ");
             return {html: r.content, host: hosts[i]};
         } catch (e) {
-            if (attempts.length === i) attempts.push(hosts[i].replace("https://", "") + ":" + errText(e).slice(0, 40));
+            if (attempts.length === round * hosts.length + i) attempts.push(hosts[i].replace("https://", "") + ":" + errText(e).slice(0, 40));
             lastErr = e;
         }
     }
@@ -221,10 +222,19 @@ function parseDetail(html, vid, host) {
         }
         if (eps.length) lines.push({name: "在线播放", eps: eps});
     }
-    lines.sort(function (a, b) {
-        const av = /VIP解析/.test(a.name) ? 1 : 0, bv = /VIP解析/.test(b.name) ? 1 : 0;
-        return av - bv;
-    });
+    const GOOD = ["IK影视", "奇缘云", "720高清云", "萌动次元", "菲菲云", "红牛云", "极映云", "睿映HD", "星光云"];
+    const BAD = ["电影天堂", "高清资源库", "无极云播", "闪电云", "U咖云", "少年HD", "萌果云", "量子云", "豆包HD", "超清线路", "暴风SD", "VIP解析"];
+    function rank(n) {
+        const g = GOOD.indexOf(n); if (g >= 0) return g;
+        if (/VIP解析/.test(n)) return 120;
+        const b = BAD.indexOf(n); if (b >= 0) return 100 + b;
+        return 50;
+    }
+    lines.sort(function (a, b) { return rank(a.name) - rank(b.name); });
+    lineCache[vid] = lines.map(function (l) {
+        const m = /\$(\d+)\|(\d+)\|/.exec(l.eps[0] || "");
+        return {name: l.name, sid: m ? m[2] : ""};
+    }).filter(function (l) { return l.sid; });
     const descM = /简介\s*<\/[^>]+>([\s\S]{0,600}?)<section/.exec(html);
     return {
         vod_id: vid, vod_name: name, vod_pic: pic,
@@ -317,29 +327,72 @@ const logic = {
         } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
     },
     async playerContent(flag, id) {
+        const deadline = Date.now() + 9500;
         try {
             const parts = String(id || "").split("|");
             if (parts.length !== 3 || !parts.every(function (p) { return /^\d+$/.test(p); }))
                 throw new Error("选集id非法: " + id);
-            const path = "/vodplay/" + parts[0] + "-" + parts[1] + "-" + parts[2] + ".html?embed=1";
-            const r = await fetchPage(path, 9000, "/voddetail/" + parts[0] + ".html");
-            const cm = /id="al-playback-config"[^>]*>([\s\S]*?)<\/script>/.exec(r.html);
-            if (!cm) throw new Error("播放配置缺失");
-            const cfg = JSON.parse(cm[1]);
-            if (cfg.url) {
-                return {parse: /\.(m3u8|mp4|flv)(\?|$)/i.test(cfg.url) ? 0 : 1, jx: 0, url: cfg.url,
-                    header: {"User-Agent": UA, "Referer": r.host + "/"}};
-            }
-            if (cfg.frameUrl) {
-                const um = /[?&]url=([^&]+)/.exec(cfg.frameUrl);
-                if (um) {
-                    return {parse: 0, jx: 0, url: decodeURIComponent(um[1]),
+            const vid = parts[0], nid = parts[2];
+            const sids = [parts[1]];
+            (lineCache[vid] || []).forEach(function (l) {
+                if (sids.indexOf(l.sid) < 0) sids.push(l.sid);
+            });
+            let lastErr = null;
+            for (let k = 0; k < Math.min(sids.length, 4); k++) {
+                if (deadline - Date.now() < 1200) break;
+                try {
+                    const path = "/vodplay/" + vid + "-" + sids[k] + "-" + nid + ".html?embed=1";
+                    const r = await fetchPage(path, Math.min(4000, deadline - Date.now()),
+                        "/voddetail/" + vid + ".html");
+                    const cm = /id="al-playback-config"[^>]*>([\s\S]*?)<\/script>/.exec(r.html);
+                    if (!cm) throw new Error("播放配置缺失");
+                    const cfg = JSON.parse(cm[1]);
+                    let url = cfg.url || "";
+                    if (!url && cfg.frameUrl) {
+                        const um = /[?&]url=([^&]+)/.exec(cfg.frameUrl);
+                        url = um ? decodeURIComponent(um[1]) : cfg.frameUrl;
+                    }
+                    if (!url) throw new Error("播放地址为空");
+                    if (!/\.(m3u8|mp4|flv)(\?|$)/i.test(url)) {
+                        // 超清等嵌入页: 抓页提取 m3u8, 提不到才嗅探
+                        try {
+                            const er = await httpFull(url, {timeout: 2500, headers: {
+                                "User-Agent": UA, "Accept-Encoding": "identity",
+                                "Referer": r.host + "/"}});
+                            const mm = /https?:[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(
+                                String(er.content || "").replace(/\\\//g, "/"));
+                            if (mm) url = mm[0];
+                            else if (k + 1 < Math.min(sids.length, 4)) continue;
+                            else return {parse: 1, jx: 0, url: url,
+                                header: {"User-Agent": UA, "Referer": r.host + "/"}};
+                        } catch (e) {
+                            if (k + 1 < Math.min(sids.length, 4)) continue;
+                            return {parse: 1, jx: 0, url: url,
+                                header: {"User-Agent": UA, "Referer": r.host + "/"}};
+                        }
+                    }
+                    // 探活播放列表, 死线自动切下一条好线(同集)
+                    if (/\.m3u8(\?|$)/i.test(url) && deadline - Date.now() > 1500) {
+                        try {
+                            const pr = await httpFull(url, {timeout: 2200, headers: {
+                                "User-Agent": UA, "Accept-Encoding": "identity",
+                                "Referer": r.host + "/"}});
+                            if (pr.code >= 400 || String(pr.content || "").indexOf("#EXT") < 0)
+                                throw new Error("线路探活 HTTP " + pr.code);
+                        } catch (e) {
+                            lastErr = e;
+                            if (k + 1 < Math.min(sids.length, 4)) continue;
+                            // 无缓存线路可切时仍直给(国内网络可能可播)
+                            if (!lineCache[vid]) return {parse: 0, jx: 0, url: url,
+                                header: {"User-Agent": UA, "Referer": r.host + "/"}};
+                            throw e;
+                        }
+                    }
+                    return {parse: 0, jx: 0, url: url,
                         header: {"User-Agent": UA, "Referer": r.host + "/"}};
-                }
-                return {parse: 1, jx: 0, url: cfg.frameUrl,
-                    header: {"User-Agent": UA, "Referer": r.host + "/"}};
+                } catch (e) { lastErr = e; }
             }
-            throw new Error("播放地址为空");
+            throw lastErr || new Error("全部线路失败");
         } catch (e) {
             return {parse: 0, jx: 0, url: "",
                 msg: "看片狂人播放失败(10s内): " + errText(e) + "，请切备用线路/换源"};
