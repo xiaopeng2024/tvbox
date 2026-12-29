@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v14(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M14·v14诊断D14)
+// NO视频 novipnoad TVBox JS 源 v15(完整性变体随机:直解自动重试6次重拉v1换变体+轮换播放镜像,总预算~10s;沙箱扩覆盖canvas默认尺寸/style.setProperty/Node属性/4值指纹捕获;集M15·v15诊断D15)
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
@@ -607,8 +607,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         seen[v] = 1;
         let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        const mode = isSingle ? "S" : "M14";
-        if (!isSingle && cleanName.indexOf("v14") < 0) cleanName += "·v14";
+        const mode = isSingle ? "S" : "M15";
+        if (!isSingle && cleanName.indexOf("v15") < 0) cleanName += "·v15";
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
@@ -628,7 +628,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
 
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v14") + "$" + (isSingle ? "S" : "M14") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v15") + "$" + (isSingle ? "S" : "M15") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1614,8 +1614,8 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     if (htmlCut >= 0) code = code.slice(0, htmlCut);
     code = code.replace(/}catch\(e\)\{\}\}\)\(\);/g, "}catch(e){throw e}})();");
     code = code.replace(/if\s*\(\s*Function\.prototype\.toString\.call\([\s\S]*?\)\.indexOf\([\s\S]*?\)\s*===\s*-1\s*\)\s*return\s*;/g, "");
-    code = code.replace(/([A-Za-z_$][\w$]*)\s*=\s*new Array\(5\)\s*;/,
-        "$1=new Array(5);try{window.__fpArr=$1;}catch(e){}");
+    code = code.replace(/([A-Za-z_$][\w$]*)\s*=\s*new Array\(([3-8])\)\s*;/,
+        "$1=new Array($2);try{window.__fpArr=$1;}catch(e){}");
     let styleText = "";
     function makeCtx(w, h) {
         const px = [];
@@ -1625,7 +1625,15 @@ function deriveKeysSandbox(integrityJs, v1Url) {
             setTransform: function (a, b, c, d, e, f) { m = [a, b, c, d, e, f]; },
             fillRect: function (x, y, rw, rh) {
                 const col = String(ctx.fillStyle || "#000000");
-                const R = parseInt(col.slice(1, 3), 16) || 0, G = parseInt(col.slice(3, 5), 16) || 0, B = parseInt(col.slice(5, 7), 16) || 0;
+                let R = 0, G = 0, B = 0;
+                const rgbM = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(col);
+                if (rgbM) { R = +rgbM[1]; G = +rgbM[2]; B = +rgbM[3]; }
+                else if (col.charAt(0) === "#") {
+                    const hx = col.length <= 4
+                        ? col[1] + col[1] + col[2] + col[2] + col[3] + col[3]
+                        : col.slice(1, 7);
+                    R = parseInt(hx.slice(0, 2), 16) || 0; G = parseInt(hx.slice(2, 4), 16) || 0; B = parseInt(hx.slice(4, 6), 16) || 0;
+                }
                 const det = m[0] * m[3] - m[1] * m[2];
                 if (!det) return;
                 for (let py = 0; py < h; py++) for (let pxx = 0; pxx < w; pxx++) {
@@ -1660,8 +1668,27 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         return ctx;
     }
     function El(tag) {
-        this.tagName = tag; this.children = []; this.style = {}; this.attrs = {};
-        this.className = ""; this._text = ""; this.parent = null; this.width = 0; this.height = 0; this._ow = null; this._oh = null; this._cw = null; this._ch = null;
+        this.tagName = String(tag || ""); this.nodeName = this.tagName.toUpperCase();
+        this.nodeType = 1; this.children = []; this.childNodes = this.children;
+        this.attrs = {}; this.dataset = {}; this.className = ""; this._text = "";
+        this.parent = null; this.parentNode = null; this.offsetParent = null;
+        this.ownerDocument = null; this._ow = null; this._oh = null; this._cw = null; this._ch = null;
+        // canvas 真实默认尺寸 300x150（变体若不设尺寸直接取像素，指纹按此算）
+        if (this.nodeName === "CANVAS") { this.width = 300; this.height = 150; }
+        else { this.width = 0; this.height = 0; }
+        const st = {cssText: ""};
+        st.setProperty = function (k, v) {
+            st[k] = v;
+            st.cssText = (st.cssText ? st.cssText + ";" : "") + k + ":" + v;
+            if (/^--/.test(k)) styleText += ";" + k + ":" + v + ";";
+        };
+        st.getPropertyValue = function (k) {
+            if (st[k] !== undefined) return String(st[k]);
+            const mm = new RegExp("(?:^|;)\\s*" + String(k).replace(/[-]/g, "\\-") + "\\s*:\\s*([^;]+)").exec(st.cssText || "");
+            return mm ? mm[1].trim() : "";
+        };
+        st.removeProperty = function (k) { delete st[k]; return ""; };
+        this.style = st;
     }
     Object.defineProperty(El.prototype, "textContent", {configurable: true, enumerable: true,
         get: function () { return this._text; },
@@ -1682,7 +1709,11 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         const w2 = this.offsetWidth || 0, h2 = this.offsetHeight || 0;
         return {x: 0, y: 0, left: 0, top: 0, right: w2, bottom: h2, width: w2, height: h2};
     };
-    El.prototype.appendChild = function (c) { c.parent = this; this.children.push(c); return c; };
+    El.prototype.appendChild = function (c) { c.parent = this; c.parentNode = this; this.children.push(c); return c; };
+    El.prototype.insertBefore = function (c) { return this.appendChild(c); };
+    Object.defineProperty(El.prototype, "firstChild", {configurable: true, get: function () { return this.children[0] || null; }});
+    Object.defineProperty(El.prototype, "lastChild", {configurable: true, get: function () { return this.children[this.children.length - 1] || null; }});
+    Object.defineProperty(El.prototype, "firstElementChild", {configurable: true, get: function () { return this.children[0] || null; }});
     El.prototype.removeChild = function (c) {
         this.children = this.children.filter(function (x) { return x !== c; });
         return c;
@@ -1869,7 +1900,11 @@ function deriveKeysSandbox(integrityJs, v1Url) {
             const cs = (el && el.style && el.style.cssText) || "";
             return {width: ((el && el.offsetWidth) || ((cs.match(/width:([\d.]+)px/) || [])[1] || "0")) + "px",
                 height: ((cs.match(/height:([\d.]+)px/) || [])[1] || "0") + "px",
-                getPropertyValue: function () { return ""; }};
+                fontSize: "16px", fontFamily: "sans-serif", display: "block",
+                getPropertyValue: function (k) {
+                    const mm = new RegExp("(?:^|;)\\s*" + String(k).replace(/[-]/g, "\\-") + "\\s*:\\s*([^;]+)").exec(cs);
+                    return mm ? mm[1].trim() : "";
+                }};
         },
         addEventListener: function () {}, removeEventListener: function () {},
         setTimeout: function () { return 0; }, clearTimeout: function () {},
@@ -1882,7 +1917,21 @@ function deriveKeysSandbox(integrityJs, v1Url) {
             for (let i = 0; i < b.length; i++) out += String.fromCharCode(b[i]);
             return out;
         },
-        sessionStorage: session, top: {}, parent: {}, self: null
+        HTMLElement: ElementFn, HTMLCanvasElement: ElementFn,
+        CanvasRenderingContext2D: function () {},
+        btoa: function (x) {
+            const str = String(x || ""); let out = "";
+            for (let i = 0; i < str.length; i += 3) {
+                const a = str.charCodeAt(i) & 0xff;
+                const b = i + 1 < str.length ? str.charCodeAt(i + 1) & 0xff : 0;
+                const c = i + 2 < str.length ? str.charCodeAt(i + 2) & 0xff : 0;
+                out += B64_CHARS[a >> 2] + B64_CHARS[((a & 3) << 4) | (b >> 4)] +
+                    (i + 1 < str.length ? B64_CHARS[((b & 15) << 2) | (c >> 6)] : "=") +
+                    (i + 2 < str.length ? B64_CHARS[c & 63] : "=");
+            }
+            return out;
+        },
+        sessionStorage: session, localStorage: session, top: {}, parent: {}, self: null
     };
     windowObj.self = windowObj;
     const mathObj = {};
@@ -2017,14 +2066,14 @@ function jsonDecryptVideoUrl(ciphertext, hostName) {
 }
 
 /* ---- 直解主流程 ---- */
-async function fetchPlayFollow(url, headers, cookieHost) {
+async function fetchPlayFollow(url, headers, cookieHost, timeoutMs) {
     let cur = url;
     let r = null;
     for (let hop = 0; hop < 3; hop++) {
         const hdrs = Object.assign({}, headers);
         const ck = cookieHeader(cookieHost);
         if (ck && !hdrs["Cookie"]) hdrs["Cookie"] = ck;
-        r = await httpFull(cur, {headers: hdrs, timeout: 5000});
+        r = await httpFull(cur, {headers: hdrs, timeout: timeoutMs || 5000});
         saveCookies(cookieHost, r.headers);
         if (r.code >= 300 && r.code < 400) {
             const loc = getHeader(r.headers, "location").trim();
@@ -2035,7 +2084,8 @@ async function fetchPlayFollow(url, headers, cookieHost) {
     }
     return r;
 }
-async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
+async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs) {
+    const hopTimeout = timeoutMs || 5000;
     const detailUrl = host + refPath;
     const docHeaders = {
         "User-Agent": UA_PC,
@@ -2050,7 +2100,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
         "&ref=" + refPath;
     let r1;
     try {
-        r1 = await fetchPlayFollow(v1Url, docHeaders, playHost);
+        r1 = await fetchPlayFollow(v1Url, docHeaders, playHost, hopTimeout);
     } catch (e) {
         const err = new Error("直解v1请求失败 " + String(e && e.message || e));
         err.stage = "v1";
@@ -2082,6 +2132,10 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     try {
         keys = deriveCkeyVkey(integrityJs, null, v1Url);
     } catch (e1) {
+        if (timeoutMs) {
+            throw new Error("直解[wasm]" + String(e1 && e1.message || e1) +
+                " integrityLen=" + integrityJs.length);
+        }
         const candUrls = integrityUrlLiterals(integrityJs).filter(function (u) {
             return /\.wasm(\?|$)/i.test(u) || /(wasm|integrity|auth)/i.test(u);
         });
@@ -2123,7 +2177,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     try { vkey = JSON.parse(keys.vkey); } catch (e) { throw new Error("直解[wasm]vkey非JSON " + safeSnip(keys.vkey, 80)); }
     const phpUrl = playHost + "/v1/player.php?id=" + encodeOnce(vid) +
         "&device=" + encodeURIComponent(device);
-    const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost);
+    const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost, hopTimeout);
     if (r2.code >= 400 || !r2.content || r2.content.length < 100 || isGarbled(r2.content)) {
         throw new Error("直解[player.php]失败 HTTP" + r2.code + " " + preview(r2.content, r2.headers));
     }
@@ -2148,7 +2202,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
         "Priority": "u=0, i",
         "Sec-Ch-Ua": "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"",
         "Sec-Ch-Ua-Platform": "\"Windows\""
-    }, playHost);
+    }, playHost, hopTimeout);
     if (r3.code >= 400 || !r3.content) {
         throw new Error("直解[jsapi]失败 HTTP" + r3.code + " " + preview(r3.content, r3.headers));
     }
@@ -2172,16 +2226,32 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     };
 }
 async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
-    const httpsHost = playerHost.replace(/^http:\/\//i, "https://");
-    const httpHost = httpsHost.replace(/^https:\/\//i, "http://");
-    const attempts = [httpsHost, httpHost];
+    // v15: 完整性 JS 变体每次拉 v1 随机，个别变体沙箱指纹算错致 ckey 乱码
+    // （真机时好时坏）。自动重试至多 6 次：每次重拉 v1 换变体、轮换播放
+    // 镜像，直到 ckey 合法且 jsapi 解密成功；总预算约 10 秒快速失败。
+    const mirrors = [];
+    function addMirror(h) {
+        if (!h) return;
+        const httpsH = String(h).replace(/^http:\/\//i, "https://").replace(/\/+$/, "");
+        if (mirrors.indexOf(httpsH) < 0) mirrors.push(httpsH);
+    }
+    addMirror(playerHost);
+    addMirror("https://player.novipnoad.cc");
+    HOSTS.forEach(function (h) {
+        addMirror(h.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player."));
+    });
+    const deadline = Date.now() + 10000;
     let lastErr = null;
-    for (let i = 0; i < attempts.length; i++) {
+    for (let i = 0; i < 6; i++) {
+        const remain = deadline - Date.now();
+        if (i > 0 && remain < 1200) break;
+        // 每跳超时随剩余预算收紧，单次尝试不拖垮总预算
+        const hopTimeout = Math.max(1200, Math.min(3500, Math.floor(remain / 3)));
+        const playHost = mirrors[i % mirrors.length];
         try {
-            return await directDecodeAttempt(vid, pkey, refPath, host, attempts[i]);
+            return await directDecodeAttempt(vid, pkey, refPath, host, playHost, hopTimeout);
         } catch (e) {
             lastErr = e;
-            if (!e || e.stage !== "v1") break;
         }
     }
     throw lastErr || new Error("直解失败");
@@ -2199,9 +2269,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v14</title></head>" +
+        "<title>NO视频诊断·v15</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v14</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v15</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2326,15 +2396,15 @@ const logic = {
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M14|") !== 0) return;
-                diagEps.push(epName.replace(/·v14$/, "") + "诊断·v14$D14|" + epId.slice(4));
+                if (epId.indexOf("M15|") !== 0) return;
+                diagEps.push(epName.replace(/·v15$/, "") + "诊断·v15$D15|" + epId.slice(4));
             });
             const backupEps = eps.map(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return ep;
                 const epId = ep.slice(dollar + 1);
-                return epId.indexOf("M14|") === 0
-                    ? ep.slice(0, dollar + 1) + "B14|" + epId.slice(4) : ep;
+                return epId.indexOf("M15|") === 0
+                    ? ep.slice(0, dollar + 1) + "B15|" + epId.slice(4) : ep;
             });
             const playFrom = diagEps.length ? "在线播放$$$备用$$$诊断" : "在线播放";
             const playUrl = diagEps.length
@@ -2345,9 +2415,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v14") : "v14",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v15") : "v15",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v14】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v15】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2386,9 +2456,9 @@ const logic = {
             };
         }
 
-        // v14: 在线播放/备用/诊断三线同走直解 parse:0（真机实证诊断线能播、
+        // v15: 在线播放/备用/诊断三线同走直解 parse:0（真机实证诊断线能播、
         // 正常线回退嗅探卡死）。备用线先试镜像播放域名再试 cc。
-        const isBackup = mode === "B14" || String(flag || "").indexOf("备用") >= 0;
+        const isBackup = mode === "B15" || mode === "B14" || String(flag || "").indexOf("备用") >= 0;
         const directHosts = isBackup
             ? [playerHost, "https://player.novipnoad.cc"]
             : ["https://player.novipnoad.cc", playerHost];
