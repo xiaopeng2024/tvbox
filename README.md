@@ -12,7 +12,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
 
-配置带 `sites`（11 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
+配置带 `sites`（12 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
 
 ## 直播（2026-12-30 新增）
 
@@ -20,7 +20,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 ## 源列表（11 个，更新于 2026-12-30）
 
-加载顺序：多乐影院第一，看片狂人第二，拾光影视第三，低端影视第四，爱追剧影视第五，番茄酱影视第六，奈菲影视第七，4K影视第八，NO视频第九，厂长资源第十，苹果影视第十一（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
+加载顺序：美剧窝第一，多乐影院第二，看片狂人第三，拾光影视第四，低端影视第五，爱追剧影视第六，番茄酱影视第七，奈菲影视第八，4K影视第九，NO视频第十，厂长资源第十一，苹果影视第十二（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
 
 切源/搜索预算（2026-12-29）：四源 searchContent 总预算 5 秒封顶，quickSearch（切源）失败回空列表让面板打开（厂长三条搜索路径共享 deadline、NO视频 CF 镜像轮换封顶、苹果双域名 deadline），普通搜索失败仍回诊断。
 
