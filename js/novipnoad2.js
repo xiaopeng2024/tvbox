@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v5（2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
+// NO视频 novipnoad TVBox JS 源 v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M6·v6，诊断 D6。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
 // v4（2026-12-29：v3 真机集名 E07·v3、地址
 // M3|ftn-1798331744|... 已证明新 JS 加载且 vid 正确——截图里的「l」其实是
 // 分隔符 | 渲染得像小写 L，vid 本体一直是对的。真失败是直解在 app 内失败、
@@ -635,8 +635,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const pk = safeUnencode(epPkey || cleanPkey);
         // v4：多集 mode 改 M5、集名带 ·v5，真机截图即可证明跑的是新 JS
         // （播放地址显示 M5|ftn-...，| 渲染像小写 l 属正常）。
-        const mode = isSingle ? "S" : "M5";
-        if (!isSingle && cleanName.indexOf("v5") < 0) cleanName += "·v5";
+        const mode = isSingle ? "S" : "M6";
+        if (!isSingle && cleanName.indexOf("v6") < 0) cleanName += "·v6";
         // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
@@ -658,7 +658,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v5") + "$" + (isSingle ? "S" : "M5") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v6") + "$" + (isSingle ? "S" : "M6") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1306,8 +1306,51 @@ function extractWasmBytes(js){
                 else bytes.push(joined.charCodeAt(i)&0xff);}
             if(isWasmBytes(bytes))return bytes;continue;}
         if(/^[A-Za-z0-9+/=\s]+$/.test(joined)){const b=tryB64Wasm(joined.replace(/\s+/g,""));if(b)return b;}
+        const xb=tryXorWasm(unescapeLit(joined));if(xb)return xb;
     }
+    // 5) 字符串数组混淆 var arr=[...]; atob(arr.join('')) 等
+    const ab=extractStringArrayWasm(js);if(ab)return ab;
     return null;
+}
+
+function unescapeLit(t){return String(t||"").replace(/\\x([0-9a-fA-F]{2})/g,function(a,h){return String.fromCharCode(parseInt(h,16));}).replace(/\\u([0-9a-fA-F]{4})/g,function(a,h){return String.fromCharCode(parseInt(h,16));}).replace(/\\(.)/g,"$1");}
+function stringLiterals(js){const out=[];const re=/(['"])((?:\\.|(?!\1)[^\\])*)\1/g;let m;while((m=re.exec(js||"")))out.push(unescapeLit(m[2]));return out;}
+function tryXorWasm(str){const raw=String(str||"");if(raw.length<100)return null;const k=raw.charCodeAt(0)&0xff;if(((raw.charCodeAt(1)&0xff)^k)!==0x61||((raw.charCodeAt(2)&0xff)^k)!==0x73||((raw.charCodeAt(3)&0xff)^k)!==0x6d)return null;const b=[];for(let i=0;i<raw.length;i++)b.push((raw.charCodeAt(i)&0xff)^k);return isWasmBytes(b)?b:null;}
+function tryStrWasm(str){if(!str||str.length<50)return null;let b=tryB64Wasm(String(str).replace(/\s+/g,""));if(b)return b;b=tryXorWasm(str);if(b)return b;const rev=String(str).split("").reverse().join("");return tryB64Wasm(rev.replace(/\s+/g,""));}
+function extractStringArrayWasm(js){
+    // var arr=['...','...']; atob(arr.join('')) / arr[i] 混淆：收集字符串数组拼装验魔数
+    const arrRe=/\[((?:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*,?)+)\]/g;let m;
+    while((m=arrRe.exec(js||""))){
+        const parts=stringLiterals(m[1]);if(parts.length<2)continue;
+        const joined=parts.join("");let b=tryStrWasm(joined);if(b)return b;
+        b=tryStrWasm(parts.slice().reverse().join(""));if(b)return b;
+        for(let i=0;i<parts.length;i++){b=tryStrWasm(parts[i]);if(b)return b;}
+    }
+    // atob(variable) / atob(arr.join) 时变量赋值字面量
+    const assignRe=/(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])((?:\\.|(?!\2)[^\\])*)\2/g;
+    while((m=assignRe.exec(js||""))){const b=tryStrWasm(unescapeLit(m[3]));if(b)return b;}
+    return null;
+}
+function integrityUrlLiterals(js){
+    const out=[];const seen={};
+    stringLiterals(js).forEach(function(t){
+        const v=String(t||"").trim();
+        if(!v||v.length>300)return;
+        if(/^(https?:)?\/\//i.test(v)||v.charAt(0)==="/"||/\.wasm(\?|$)/i.test(v)||/(wasm|integrity|auth)/i.test(v)&&/[\/.]/.test(v)){
+            if(!seen[v]){seen[v]=1;out.push(v);}
+        }
+    });
+    return out;
+}
+function integrityDiagInfo(js){
+    js=String(js||"");
+    const parts=[];
+    ["atob","fetch","WebAssembly","Uint8Array","fromCharCode"].forEach(function(kw){
+        const i=js.indexOf(kw);
+        if(i>=0)parts.push(kw+"@"+safeSnip(js.slice(Math.max(0,i-60),i+kw.length+60),140));
+        else parts.push(kw+"@-");
+    });
+    return "urls=["+integrityUrlLiterals(js).join(",")+"] ctx "+parts.join(" | ");
 }
 function wasmDiagInfo(html,js){
     const srcs=[];let m;const srcRe=/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
@@ -1317,8 +1360,8 @@ function wasmDiagInfo(html,js){
     const kw=["WebAssembly","atob","integrity","device","params","Uint8Array","fetch","instantiate","fromCharCode","charCodeAt"].filter(function(k){return (js||"").indexOf(k)>=0;});
     return "scripts=["+srcs.join(",")+"] longestLit="+longest.length+":"+longest.slice(0,40)+" kw="+kw.join("/");
 }
-function deriveCkeyVkey(integrityJs) {
-    const wasmBytes = extractWasmBytes(integrityJs);
+function deriveCkeyVkey(integrityJs, wasmOverride) {
+    const wasmBytes = wasmOverride || extractWasmBytes(integrityJs);
     if (!wasmBytes) throw new Error("完整性JS无wasm载体");
     const mod = parseWasmModule(wasmBytes);
     const runIdx = mod.runIdx >= 0 ? mod.runIdx : mod.numImported;
@@ -1487,6 +1530,22 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     try {
         keys = deriveCkeyVkey(integrityJs);
     } catch (e1) {
+        // v6：完整性 JS 可能 fetch() 一个 .wasm（混淆 URL 字面量），先抓候选
+        const candUrls = integrityUrlLiterals(integrityJs).filter(function (u) {
+            return /\.wasm(\?|$)/i.test(u) || /(wasm|integrity|auth)/i.test(u);
+        });
+        for (let ci = 0; ci < candUrls.length && ci < 6 && !keys; ci++) {
+            try {
+                const wUrl = resolveUrl(candUrls[ci], playHost, v1Url);
+                if (!wUrl) continue;
+                const rw = await httpFull(wUrl, {headers: Object.assign({}, docHeaders, {"Referer": v1Url, "Accept": "*/*"}), timeout: 5000, buffer: 2});
+                if (!rw || rw.code >= 400 || !rw.content) continue;
+                let wb = tryB64Wasm(String(rw.content).replace(/\s+/g, ""));
+                if (!wb) { const raw = []; const c = String(rw.content); for (let bi = 0; bi < c.length; bi++) raw.push(c.charCodeAt(bi) & 0xff); if (isWasmBytes(raw)) wb = raw; }
+                if (wb) keys = deriveCkeyVkey(integrityJs, wb);
+            } catch (e3) {}
+        }
+        if (!keys) {
         // 内联无 wasm 载体：拉外部脚本（完整性/player JS 可能外置）拼上重试
         let combined = integrityJs + "\n" + v1Html;
         const srcs = [];
@@ -1505,8 +1564,9 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
             integrityJs = combined;
         } catch (e) {
             throw new Error("直解[wasm]" + String(e && e.message || e) +
-                " integrityLen=" + integrityJs.length + " combinedLen=" + combined.length +
-                " " + wasmDiagInfo(v1Html, combined) + " " + preview(v1Html, r1.headers));
+                " integrityLen=" + integrityJs.length +
+                " " + integrityDiagInfo(integrityJs));
+        }
         }
     }
     let vkey;
@@ -1582,8 +1642,8 @@ async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
     throw lastErr || new Error("直解失败");
 }
 
-/* ---------------- 诊断线路（v5）：直解失败原因可见化 ----------------
- * 诊断集（mode D5）只跑直解、不回退嗅探；失败时把原因做成一页大字 HTML
+/* ---------------- 诊断线路（v6）：直解失败原因可见化 ----------------
+ * 诊断集（mode D6）只跑直解、不回退嗅探；失败时把原因做成一页大字 HTML
  * 经壳本地 proxy 返回给嗅探 WebView（proxy 恒 200 规范不变），同时写入
  * lastDiag——重进详情页时 vod_content 尾部会带上次诊断，分类诊断条目
  * 也能看。proxy 只服务诊断页，不再服务预拉取的 v1/player.php（v3 的
@@ -1594,9 +1654,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v5</title></head>" +
+        "<title>NO视频诊断·v6</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v5</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v6</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -1721,15 +1781,15 @@ const logic = {
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             // v4 诊断线路：多集时加第二条「诊断」线路，集 id mode 换 D3、
-            // 集名带 诊断·v5；点诊断集只跑直解，失败原因直接显示出来。
+            // 集名带 诊断·v6；点诊断集只跑直解，失败原因直接显示出来。
             const diagEps = [];
             eps.forEach(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M5|") !== 0) return;
-                diagEps.push(epName.replace(/·v5$/, "") + "诊断·v5$D5|" + epId.slice(3));
+                if (epId.indexOf("M6|") !== 0) return;
+                diagEps.push(epName.replace(/·v6$/, "") + "诊断·v6$D6|" + epId.slice(3));
             });
             const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
             const playUrl = diagEps.length
@@ -1740,9 +1800,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v5") : "v5",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v6") : "v6",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v5】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v6】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -1782,7 +1842,7 @@ const logic = {
             };
         }
 
-        // 多集（mode M 旧 / M3 v3 / M4 v4）与诊断集（mode D5）：
+        // 多集（mode M 旧 / M3 v3 / M4 v4）与诊断集（mode D6）：
         // 先按维护插件路线直解（wasm 派生 ckey/vkey + jsapi 解密出直链，
         // parse:0 直接起播）；播放域名先试浏览器成功日志的
         // https://player.novipnoad.cc，再试集 id 里带的 playerHost。
@@ -1809,12 +1869,12 @@ const logic = {
             directErrs.join("\n");
 
         // 诊断集：只跑直解，失败把原因显示出来，不回退嗅探、不死等
-        if (mode === "D5") {
+        if (mode === "D6") {
             return diagPlayResult(diagText);
         }
         lastDiag = diagText + "\n已回退 v1 页嗅探";
 
-        // 回退（v5）：直走浏览器成功链的 v1 页嗅探——WebView 在真实
+        // 回退（v6）：直走浏览器成功链的 v1 页嗅探——WebView 在真实
         // player.novipnoad.cc origin 下跑 integrity JS 建播放器。
         // 不再走本地 proxy 预拉取（v3 卡嗅探主因：proxy HTML origin 不对、
         // integrity JS/sessionStorage vkey 在 WebView 里跑不通）。
