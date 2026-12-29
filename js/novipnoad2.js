@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v13(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M13·v13诊断D13)
+// NO视频 novipnoad TVBox JS 源 v14(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M14·v14诊断D14)
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
@@ -607,8 +607,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         seen[v] = 1;
         let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        const mode = isSingle ? "S" : "M13";
-        if (!isSingle && cleanName.indexOf("v13") < 0) cleanName += "·v13";
+        const mode = isSingle ? "S" : "M14";
+        if (!isSingle && cleanName.indexOf("v14") < 0) cleanName += "·v14";
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
@@ -628,7 +628,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
 
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v13") + "$" + (isSingle ? "S" : "M13") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v14") + "$" + (isSingle ? "S" : "M14") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -2199,9 +2199,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v13</title></head>" +
+        "<title>NO视频诊断·v14</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v13</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v14</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2326,21 +2326,28 @@ const logic = {
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M13|") !== 0) return;
-                diagEps.push(epName.replace(/·v13$/, "") + "诊断·v13$D13|" + epId.slice(4));
+                if (epId.indexOf("M14|") !== 0) return;
+                diagEps.push(epName.replace(/·v14$/, "") + "诊断·v14$D14|" + epId.slice(4));
             });
-            const playFrom = diagEps.length ? "NO视频$$$备用嗅探$$$诊断" : "NO视频";
+            const backupEps = eps.map(function (ep) {
+                const dollar = ep.indexOf("$");
+                if (dollar < 0) return ep;
+                const epId = ep.slice(dollar + 1);
+                return epId.indexOf("M14|") === 0
+                    ? ep.slice(0, dollar + 1) + "B14|" + epId.slice(4) : ep;
+            });
+            const playFrom = diagEps.length ? "在线播放$$$备用$$$诊断" : "在线播放";
             const playUrl = diagEps.length
-                ? (eps.join("#") + "$$$" + eps.join("#") + "$$$" + diagEps.join("#"))
+                ? (eps.join("#") + "$$$" + backupEps.join("#") + "$$$" + diagEps.join("#"))
                 : eps.join("#");
             return {
                 list: [{
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v13") : "v13",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v14") : "v14",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v13】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v14】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2379,13 +2386,15 @@ const logic = {
             };
         }
 
-        if (String(flag||"").indexOf("备用") >= 0) {
-            return {parse: 1, jx: 0,
-                url: "https://player.novipnoad.cc/v1/?url=" + encodeOnce(vid) + "&pkey=" + encodeOnce(pkey) + "&ref=" + refPath,
-                header: {"User-Agent": UA_VIA, "Referer": host + refPath}};
+        // v14: 在线播放/备用/诊断三线同走直解 parse:0（真机实证诊断线能播、
+        // 正常线回退嗅探卡死）。备用线先试镜像播放域名再试 cc。
+        const isBackup = mode === "B14" || String(flag || "").indexOf("备用") >= 0;
+        const directHosts = isBackup
+            ? [playerHost, "https://player.novipnoad.cc"]
+            : ["https://player.novipnoad.cc", playerHost];
+        for (let hi = directHosts.length - 1; hi > 0; hi--) {
+            if (directHosts[hi] === directHosts[0]) directHosts.splice(hi, 1);
         }
-        const directHosts = ["https://player.novipnoad.cc"];
-        if (directHosts.indexOf(playerHost) < 0) directHosts.push(playerHost);
         const directErrs = [];
         for (let di = 0; di < directHosts.length; di++) {
             try {
@@ -2406,19 +2415,8 @@ const logic = {
         const diagText = "多集直解失败 vid=" + vid + " ref=" + refPath + "\n" +
             directErrs.join("\n");
 
-        if (mode === "D12" || mode === "D11" || mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
-            return diagPlayResult(diagText);
-        }
-        lastDiag = diagText + "\n已回退 v1 页嗅探";
-
-        return {
-            parse: 1,
-            jx: 0,
-            url: "https://player.novipnoad.cc/v1/?url=" + encodeOnce(vid) +
-                "&pkey=" + encodeOnce(pkey) +
-                "&ref=" + refPath,
-            header: {"User-Agent": UA_VIA, "Referer": host + refPath}
-        };
+        // 不再回退 v1 页嗅探（真机卡死）；失败显示诊断页，切备用线重试。
+        return diagPlayResult(diagText + "\n请切「备用」线路重试");
     },
     proxy(params) {
         try {
