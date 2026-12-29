@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v7（2026-12-29 v6诊断:atob(M2+uIZ+Ut3Q+Vx)变量拼接+滚动XOR变换(E8N=(211+idx*13)&255,步进+29)。v7变量解析器+变换求解。原v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M7·v7，诊断 D7。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
+// NO视频 novipnoad TVBox JS 源 v9(ProxyPin抓包:沙箱执行完整性JS伪造DOM/canvas/flex+wasm宿主导入截获ckey/vkey) 原v8（v7诊断:atob变量拼接解析1376字符但变换未匹配魔数,bf=176;v8宽变换求解+解码hex诊断。原v7（2026-12-29 v6诊断:atob(M2+uIZ+Ut3Q+Vx)变量拼接+滚动XOR变换(E8N=(211+idx*13)&255,步进+29)。v7变量解析器+变换求解。原v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M7·v9，诊断 D7。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
 // v4（2026-12-29：v3 真机集名 E07·v3、地址
 // M3|ftn-1798331744|... 已证明新 JS 加载且 vid 正确——截图里的「l」其实是
 // 分隔符 | 渲染得像小写 L，vid 本体一直是对的。真失败是直解在 app 内失败、
@@ -635,8 +635,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const pk = safeUnencode(epPkey || cleanPkey);
         // v4：多集 mode 改 M5、集名带 ·v5，真机截图即可证明跑的是新 JS
         // （播放地址显示 M5|ftn-...，| 渲染像小写 l 属正常）。
-        const mode = isSingle ? "S" : "M7";
-        if (!isSingle && cleanName.indexOf("v7") < 0) cleanName += "·v7";
+        const mode = isSingle ? "S" : "M9";
+        if (!isSingle && cleanName.indexOf("v9") < 0) cleanName += "·v9";
         // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
@@ -658,7 +658,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v7") + "$" + (isSingle ? "S" : "M7") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v9") + "$" + (isSingle ? "S" : "M9") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -705,6 +705,7 @@ function b64ToBytes(s) {
         if (bits >= 8) {
             bits -= 8;
             out.push((buf >> bits) & 0xff);
+            buf &= (1 << bits) - 1;
         }
     }
     return out; // 普通数组，不依赖 Uint8Array（旧壳 QuickJS 兼容）
@@ -785,7 +786,12 @@ function parseWasmModule(input) {
         funcTypeIdx: [],
         table: [],
         numImported: 0,
+        imports: [],
+        memoryExports: {},
         runIdx: -1,
+        globals: [],
+        startIdx: -1,
+        started: false,
         decoded: []
     };
     const r = wasmReader(input, 0);
@@ -830,13 +836,15 @@ function parseWasmModule(input) {
         } else if (id === 2) { // Import
             const n = r.u32();
             for (let i = 0; i < n; i++) {
-                r.skip(r.u32()); // module
-                r.skip(r.u32()); // name
+                const mnl = r.u32(); let mname = "";
+                for (let j = 0; j < mnl; j++) mname += String.fromCharCode(r.u8());
+                const nnl = r.u32(); let iname = "";
+                for (let j = 0; j < nnl; j++) iname += String.fromCharCode(r.u8());
                 const kind = r.u8();
-                if (kind === 0) { mod.funcTypeIdx.push(r.u32()); mod.numImported++; }
+                if (kind === 0) { mod.funcTypeIdx.push(r.u32()); mod.numImported++; mod.imports.push({module: mname, name: iname}); }
                 else if (kind === 1) readTableType();
                 else if (kind === 2) readLimits();
-                else if (kind === 3) { r.u8(); r.u8(); }
+                else if (kind === 3) { r.u8(); r.u8(); mod.globals.push(0); }
                 else throw new Error("wasm导入种类不支持");
             }
         } else if (id === 3) { // Function
@@ -845,6 +853,21 @@ function parseWasmModule(input) {
         } else if (id === 4) { // Table
             const n = r.u32();
             for (let i = 0; i < n; i++) readTableType();
+        } else if (id === 6) { // Global
+            const n = r.u32();
+            for (let i = 0; i < n; i++) {
+                r.u8(); r.u8(); // valtype, mutability
+                let val = 0;
+                while (true) {
+                    const eop = r.u8();
+                    if (eop === 0x0b) break;
+                    else if (eop === 0x41) val = r.s32();
+                    else if (eop === 0x42) { let bb, sh = 0n, res = 0n; do { bb = r.u8(); res |= BigInt(bb & 0x7f) << sh; sh += 7n; } while ((bb & 0x80) !== 0); if (bb & 0x40) res |= -1n << sh; val = BigInt.asIntN(64, res); }
+                    else if (eop === 0x23) val = mod.globals[r.u32()] | 0;
+                    else throw new Error("wasm全局初始化不支持0x" + eop.toString(16));
+                }
+                mod.globals.push(typeof val === 'bigint' ? val : val | 0);
+            }
         } else if (id === 7) { // Export
             const n = r.u32();
             for (let i = 0; i < n; i++) {
@@ -856,8 +879,12 @@ function parseWasmModule(input) {
                 if (kind === 0) {
                     mod.exports[name] = idx;
                     if (name === "run") mod.runIdx = idx;
+                } else if (kind === 2) {
+                    mod.memoryExports[name] = idx;
                 }
             }
+        } else if (id === 8) { // Start
+            mod.startIdx = r.u32();
         } else if (id === 9) { // Element
             const n = r.u32();
             for (let i = 0; i < n; i++) {
@@ -937,19 +964,21 @@ function decodeWasmFunc(mod, bodyIdx) {
     if (mod.decoded[bodyIdx]) return mod.decoded[bodyIdx];
     const body = mod.bodies[bodyIdx];
     const r = wasmReader(body, 0);
-    const ops = [], imms = [], arities = [];
+    const ops = [], imms = [], arities = [], brTables = {};
     while (!r.eof()) {
         const op = r.u8();
         let imm = 0, arity = 0;
         if (op === 0x41) imm = r.s32();
-        else if (op === 0x20 || op === 0x21 || op === 0x22 || op === 0x10 || op === 0x0c || op === 0x0d) imm = r.u32();
+        else if (op === 0x3f || op === 0x40) { r.u8(); imm = 0; }
+        else if (op === 0x20 || op === 0x21 || op === 0x22 || op === 0x23 || op === 0x24 || op === 0x10 || op === 0x0c || op === 0x0d) imm = r.u32();
         else if (op === 0x11) { imm = r.u32(); if (r.u32() !== 0) throw new Error("wasm间接表索引不支持"); }
+        else if (op === 0x0e) { const cnt = r.u32(); const tg = []; for (let ti = 0; ti < cnt; ti++) tg.push(r.u32()); tg.push(r.u32()); brTables[ops.length] = tg; imm = 0; }
         else if (op === 0x02 || op === 0x03 || op === 0x04) { imm = r.s32(); arity = wasmBlockArity(mod, imm); }
-        else if (op === 0x28 || op === 0x2c || op === 0x2d || op === 0x2e || op === 0x2f ||
-                 op === 0x36 || op === 0x3a || op === 0x3b) { r.u32(); imm = r.u32(); }
+        else if ((op >= 0x28 && op <= 0x3e)) { r.u32(); imm = r.u32(); }
+        else if (op === 0x42) { let bb, sh = 0n, res = 0n; do { bb = r.u8(); res |= BigInt(bb & 0x7f) << sh; sh += 7n; } while ((bb & 0x80) !== 0); if (bb & 0x40) res |= -1n << sh; imm = BigInt.asIntN(64, res); }
         else if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0b || op === 0x0f ||
                  op === 0x1a || op === 0x1b || (op >= 0x45 && op <= 0x4f) ||
-                 (op >= 0x67 && op <= 0x78) || op === 0xc0 || op === 0xc1) imm = 0;
+                 (op >= 0x45 && op <= 0xbf) || (op >= 0xc0 && op <= 0xc4)) imm = 0;
         else throw new Error("wasm指令不支持0x" + op.toString(16));
         ops.push(op); imms.push(imm); arities.push(arity);
     }
@@ -962,7 +991,7 @@ function decodeWasmFunc(mod, bodyIdx) {
         else if (op === 0x05) { if (open.length) matchElse[open[open.length - 1]] = i; }
         else if (op === 0x0b) { if (open.length) matchEnd[open.pop()] = i; }
     }
-    const decoded = {ops: ops, imms: imms, arities: arities, matchEnd: matchEnd, matchElse: matchElse};
+    const decoded = {ops: ops, imms: imms, arities: arities, matchEnd: matchEnd, matchElse: matchElse, brTables: brTables};
     mod.decoded[bodyIdx] = decoded;
     return decoded;
 }
@@ -982,7 +1011,7 @@ function clz32(x) {
 function truncNum(x) { return x < 0 ? Math.ceil(x) : Math.floor(x); }
 
 /* ---- wasm i32 迷你解释器（导入 env.auth(cp,cl,vp,vl) 与 env.step(i,state)->i32） ---- */
-function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
+function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns) {
     if (depth > 512) throw new Error("wasm trap: call stack exhausted");
     const bodyIdx = funcIdx - mod.numImported;
     if (bodyIdx < 0 || bodyIdx >= mod.bodies.length) throw new Error("wasm函数索引越界");
@@ -1033,6 +1062,13 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
             }
         }
         if (callee < mod.numImported) {
+            if (importFns && importFns[callee]) {
+                const iargv = [];
+                for (let i = calleeType.params.length - 1; i >= 0; i--) iargv[i] = stack.pop();
+                const iret = importFns[callee].apply(null, iargv);
+                if (calleeType.results.length === 1) stack.push(iret | 0);
+                return;
+            }
             if (calleeType.params.length === 4 && calleeType.results.length === 0) {
                 const vl = stack.pop(), vp = stack.pop(), cl = stack.pop(), cp = stack.pop();
                 hostCb(cp, cl, vp, vl);
@@ -1048,10 +1084,12 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
         }
         const argv = [];
         for (let i = calleeType.params.length - 1; i >= 0; i--) argv[i] = stack.pop();
-        const rets = wasmInvoke(mod, callee, argv, hostCb, stepCb, depth + 1, state);
+        const rets = wasmInvoke(mod, callee, argv, hostCb, stepCb, depth + 1, state, importFns);
         for (let i = 0; i < rets.length; i++) stack.push(rets[i]);
     }
-    function effAddr(base, offset) { return (base >>> 0) + (offset >>> 0); }
+    function toI32(x) { return typeof x === "bigint" ? Number(BigInt.asIntN(32, x)) : x | 0; }
+    function toI64(x) { return typeof x === "bigint" ? x : BigInt(x | 0); }
+    function effAddr(base, offset) { return (toI32(base) >>> 0) + (offset >>> 0); }
     function checkRange(addr, len) {
         if (addr < 0 || addr + len > mem.length) throw new Error("wasm trap: out of bounds memory access");
     }
@@ -1068,7 +1106,7 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
         else if (op === 0x02) frames.push({kind: 0, start: pc, elseIdx: -1, end: dec.matchEnd[pc], arity: arities[pc], height: stack.length});
         else if (op === 0x03) frames.push({kind: 1, start: pc, elseIdx: -1, end: dec.matchEnd[pc], arity: 0, height: stack.length});
         else if (op === 0x04) {
-            const cond = stack.pop();
+            const cond = toI32(stack.pop());
             const height = stack.length;
             if (cond !== 0) {
                 frames.push({kind: 2, start: pc, elseIdx: dec.matchElse[pc], end: dec.matchEnd[pc], arity: arities[pc], height: height});
@@ -1090,20 +1128,23 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
             normalize(frame.height, frame.arity);
         }
         else if (op === 0x0c) { pc = doBranch(imm); jumped = true; }
-        else if (op === 0x0d) { if (stack.pop() !== 0) { pc = doBranch(imm); jumped = true; } }
+        else if (op === 0x0d) { if (toI32(stack.pop()) !== 0) { pc = doBranch(imm); jumped = true; } }
+        else if (op === 0x0e) { const tg = dec.brTables[pc] || [0]; const bi = toI32(stack.pop()) >>> 0; pc = doBranch(bi < tg.length - 1 ? tg[bi] : tg[tg.length - 1]); jumped = true; }
         else if (op === 0x0f) { pc = ops.length; jumped = true; }
         else if (op === 0x10) callFunction(imm, -1);
         else if (op === 0x11) {
-            const idx = stack.pop();
+            const idx = toI32(stack.pop());
             const callee = (idx >= 0 && idx < mod.table.length) ? mod.table[idx] : -1;
             if (callee < 0) throw new Error("wasm trap: undefined element");
             callFunction(callee, imm);
         }
         else if (op === 0x1a) stack.pop();
-        else if (op === 0x1b) { const c = stack.pop(), b = stack.pop(), a = stack.pop(); stack.push(c !== 0 ? a : b); }
+        else if (op === 0x1b) { const c = toI32(stack.pop()), b = stack.pop(), a = stack.pop(); stack.push(c !== 0 ? a : b); }
         else if (op === 0x20) stack.push(locals[imm]);
         else if (op === 0x21) locals[imm] = stack.pop();
         else if (op === 0x22) { const v = stack.pop(); locals[imm] = v; stack.push(v); }
+        else if (op === 0x23) stack.push(mod.globals[imm]);
+        else if (op === 0x24) mod.globals[imm] = stack.pop();
         else if (op === 0x28) { const a = effAddr(stack.pop(), imm); checkRange(a, 4);
             stack.push((mem[a] | (mem[a + 1] << 8) | (mem[a + 2] << 16) | (mem[a + 3] << 24)) | 0); }
         else if (op === 0x2c) { const a = effAddr(stack.pop(), imm); checkRange(a, 1);
@@ -1114,17 +1155,21 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
             stack.push(((mem[a] | (mem[a + 1] << 8)) << 16) >> 16); }
         else if (op === 0x2f) { const a = effAddr(stack.pop(), imm); checkRange(a, 2);
             stack.push(mem[a] | (mem[a + 1] << 8)); }
-        else if (op === 0x36) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 4);
+        else if (op === 0x36) { const v = toI32(stack.pop()), a = effAddr(stack.pop(), imm); checkRange(a, 4);
             mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; mem[a + 2] = (v >> 16) & 0xff; mem[a + 3] = (v >> 24) & 0xff; }
-        else if (op === 0x3a) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 1);
+        else if (op === 0x3a) { const v = toI32(stack.pop()), a = effAddr(stack.pop(), imm); checkRange(a, 1);
             mem[a] = v & 0xff; }
-        else if (op === 0x3b) { const v = stack.pop(), a = effAddr(stack.pop(), imm); checkRange(a, 2);
+        else if (op === 0x3b) { const v = toI32(stack.pop()), a = effAddr(stack.pop(), imm); checkRange(a, 2);
             mem[a] = v & 0xff; mem[a + 1] = (v >> 8) & 0xff; }
+        else if (op === 0x3f) stack.push((mem.length / 65536) | 0);
+        else if (op === 0x40) { const delta = toI32(stack.pop()) >>> 0; const oldPages = (mem.length / 65536) | 0;
+            if (delta > 0 && mem.length + delta * 65536 <= 268435456) { for (let gi = 0; gi < delta * 65536; gi++) mem.push(0); stack.push(oldPages); }
+            else stack.push(delta === 0 ? oldPages : -1); }
         else if (op === 0x41) stack.push(imm | 0);
         else if (op >= 0x45 && op <= 0x4f) {
-            if (op === 0x45) stack.push(stack.pop() === 0 ? 1 : 0);
+            if (op === 0x45) stack.push(toI32(stack.pop()) === 0 ? 1 : 0);
             else {
-                const y = stack.pop(), x = stack.pop();
+                const y = toI32(stack.pop()), x = toI32(stack.pop());
                 let res = 0;
                 if (op === 0x46) res = x === y;
                 else if (op === 0x47) res = x !== y;
@@ -1139,11 +1184,11 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
                 stack.push(res ? 1 : 0);
             }
         }
-        else if (op === 0x67) stack.push(clz32(stack.pop()));
-        else if (op === 0x68) { const x = stack.pop(); stack.push(x === 0 ? 32 : 31 - clz32(x & -x)); }
-        else if (op === 0x69) { let x = stack.pop() >>> 0, c = 0; while (x) { c += x & 1; x >>>= 1; } stack.push(c); }
+        else if (op === 0x67) stack.push(clz32(toI32(stack.pop())));
+        else if (op === 0x68) { const x = toI32(stack.pop()); stack.push(x === 0 ? 32 : 31 - clz32(x & -x)); }
+        else if (op === 0x69) { let x = toI32(stack.pop()) >>> 0, c = 0; while (x) { c += x & 1; x >>>= 1; } stack.push(c); }
         else if (op >= 0x6a && op <= 0x78) {
-            const y = stack.pop(), x = stack.pop();
+            const y = toI32(stack.pop()), x = toI32(stack.pop());
             let res = 0;
             if (op === 0x6a) res = (x + y) | 0;
             else if (op === 0x6b) res = (x - y) | 0;
@@ -1175,14 +1220,63 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state) {
             else if (op === 0x78) { const n = y & 31; res = n === 0 ? x : ((x >>> n) | (x << (32 - n))); }
             stack.push(res | 0);
         }
-        else if (op === 0xc0) { const x = stack.pop(); stack.push((x << 24) >> 24); }
-        else if (op === 0xc1) { const x = stack.pop(); stack.push((x << 16) >> 16); }
+        else if (op === 0x42) stack.push(imm);
+        else if (op >= 0x50 && op <= 0x5a) {
+            if (op === 0x50) stack.push(toI64(stack.pop()) === 0n ? 1 : 0);
+            else { const y = toI64(stack.pop()), x = toI64(stack.pop()); let res = 0;
+                const xu = BigInt.asUintN(64, x), yu = BigInt.asUintN(64, y);
+                if (op === 0x51) res = x === y; else if (op === 0x52) res = x !== y;
+                else if (op === 0x53) res = x < y; else if (op === 0x54) res = xu < yu;
+                else if (op === 0x55) res = x > y; else if (op === 0x56) res = xu > yu;
+                else if (op === 0x57) res = x <= y; else if (op === 0x58) res = xu <= yu;
+                else if (op === 0x59) res = x >= y; else if (op === 0x5a) res = xu >= yu;
+                stack.push(res ? 1 : 0); }
+        }
+        else if (op >= 0x79 && op <= 0x8a) {
+            if (op <= 0x7b) { const x = BigInt.asUintN(64, toI64(stack.pop()));
+                if (op === 0x79) { let c = 0; while (c < 64 && ((x >> BigInt(63 - c)) & 1n) === 0n) c++; stack.push(BigInt(c)); }
+                else if (op === 0x7a) { let c = 0; while (c < 64 && ((x >> BigInt(c)) & 1n) === 0n) c++; stack.push(BigInt(c)); }
+                else { let c = 0, v = x; while (v) { c += Number(v & 1n); v >>= 1n; } stack.push(BigInt(c)); } }
+            else { const y = toI64(stack.pop()), x = toI64(stack.pop()); let res = 0n;
+                const xu = BigInt.asUintN(64, x), yu = BigInt.asUintN(64, y);
+                if (op === 0x7c) res = x + y; else if (op === 0x7d) res = x - y;
+                else if (op === 0x7e) res = x * y;
+                else if (op === 0x7f) { if (!y) throw new Error("wasm trap: integer divide by zero"); res = x / y; }
+                else if (op === 0x80) { if (!yu) throw new Error("wasm trap: integer divide by zero"); res = xu / yu; }
+                else if (op === 0x81) { if (!y) throw new Error("wasm trap: integer divide by zero"); res = x % y; }
+                else if (op === 0x82) { if (!yu) throw new Error("wasm trap: integer divide by zero"); res = xu % yu; }
+                else if (op === 0x83) res = x & y; else if (op === 0x84) res = x | y;
+                else if (op === 0x85) res = x ^ y;
+                else if (op === 0x86) res = x << (y & 63n);
+                else if (op === 0x87) res = x >> (y & 63n);
+                else if (op === 0x88) res = xu >> (y & 63n);
+                else if (op === 0x89) { const n = y & 63n; res = (xu << n) | (xu >> ((64n - n) & 63n)); }
+                else if (op === 0x8a) { const n = y & 63n; res = (xu >> n) | (xu << ((64n - n) & 63n)); }
+                stack.push(BigInt.asIntN(64, res)); }
+        }
+        else if (op === 0x29 || (op >= 0x30 && op <= 0x35)) { const a = effAddr(stack.pop(), imm);
+            const n = op === 0x29 ? 8 : (op <= 0x31 ? 1 : (op <= 0x33 ? 2 : 4)); checkRange(a, n);
+            let v = 0n; for (let bi = n - 1; bi >= 0; bi--) v = (v << 8n) | BigInt(mem[a + bi]);
+            if (op === 0x30) v = BigInt.asIntN(8, v); else if (op === 0x32) v = BigInt.asIntN(16, v);
+            else if (op === 0x34) v = BigInt.asIntN(32, v);
+            stack.push(BigInt.asIntN(64, v)); }
+        else if (op === 0x37 || (op >= 0x3c && op <= 0x3e)) { const v = BigInt.asUintN(64, toI64(stack.pop())), a = effAddr(stack.pop(), imm);
+            const n = op === 0x37 ? 8 : (op === 0x3c ? 1 : (op === 0x3d ? 2 : 4)); checkRange(a, n);
+            for (let bi = 0; bi < n; bi++) mem[a + bi] = Number((v >> BigInt(bi * 8)) & 255n); }
+        else if (op === 0xa7) stack.push(toI32(stack.pop()));
+        else if (op === 0xac) stack.push(BigInt(toI32(stack.pop())));
+        else if (op === 0xad) stack.push(BigInt(toI32(stack.pop()) >>> 0));
+        else if (op === 0xc2) stack.push(BigInt.asIntN(8, toI64(stack.pop())));
+        else if (op === 0xc3) stack.push(BigInt.asIntN(16, toI64(stack.pop())));
+        else if (op === 0xc4) stack.push(BigInt.asIntN(32, toI64(stack.pop())));
+        else if (op === 0xc0) { const x = toI32(stack.pop()); stack.push((x << 24) >> 24); }
+        else if (op === 0xc1) { const x = toI32(stack.pop()); stack.push((x << 16) >> 16); }
         else throw new Error("wasm指令不支持0x" + op.toString(16));
         if (!jumped) pc++;
     }
     normalize(frames[0].height, frames[0].arity);
     const out = [];
-    for (let i = 0; i < resultArity; i++) out.push(stack[i] | 0);
+    for (let i = 0; i < resultArity; i++) out.push(typeof stack[i] === 'bigint' ? stack[i] : stack[i] | 0);
     return out;
 }
 
@@ -1335,32 +1429,96 @@ function atobCallExprs(js){
  }
  return out;
 }
+function bytesHex(b,n){let o="";for(let i=0;i<Math.min(n,b.length);i++){const h=(b[i]&0xff).toString(16);o+=(h.length<2?"0":"")+h;}return o;}
 function tryTransformWasm(bytes){
  if(!bytes||bytes.length<100)return null;
- if(isWasmBytes(bytes))return bytes;
+ const B=[];for(let i=0;i<bytes.length;i++)B.push(bytes[i]&0xff);
+ if(isWasmBytes(B))return B;
  const magic=[0,0x61,0x73,0x6d];
- // rolling arithmetic keystream: k_i=(k0+i*step)&255, ops xor/add/sub; solve from magic
+ function check(out){if(!out||!isWasmBytes(out)||out[4]!==1||out[5]!==0||out[6]!==0||out[7]!==0)return null;
+  // section structure: id 0..13 + LEB128 size fitting remaining, at least 2 sections
+  let pos=8,secs=0;while(pos<out.length){const id=out[pos++];if(id>13)return null;let size=0,shift=0,byte;
+   do{if(pos>=out.length)return null;byte=out[pos++];size|=(byte&0x7f)<<shift;shift+=7;if(shift>35)return null;}while(byte&0x80);
+   if(pos+size>out.length)return null;pos+=size;secs++;}
+  return secs>=1&&pos===out.length?out:null;}
+ function mapAll(fn){const out=[];for(let i=0;i<B.length;i++)out.push(fn(B[i],i)&0xff);return check(out);}
+ let r;
+ // reversed bytes (+ then simple transforms below via recursion guard length same)
+ const rev=B.slice().reverse(); if(isWasmBytes(rev))return rev;
+ // nibble swap / not / rotate / bit-reverse
+ r=mapAll(function(b){return ((b&0x0f)<<4)|((b>>4)&0x0f);});if(r)return r;
+ r=mapAll(function(b){return ~b;});if(r)return r;
+ for(let sft=1;sft<8;sft++){r=mapAll(function(b){return ((b<<sft)|(b>>(8-sft)))&0xff;});if(r)return r;
+  r=mapAll(function(b){return ((b>>sft)|(b<<(8-sft)))&0xff;});if(r)return r;}
+ r=mapAll(function(b){let x=0;for(let i=0;i<8;i++)x=(x<<1)|((b>>i)&1);return x;});if(r)return r;
+ // xor/add/sub with index (seed from magic)
  for(let op=0;op<3;op++){
-  const ks=[];
-  for(let i=0;i<4;i++){const b=bytes[i]&0xff;
-   ks.push(op===0?(b^magic[i]):op===1?((b-magic[i])&0xff):((magic[i]-b)&0xff));}
+  const seed=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
+  r=mapAll(function(b,i){const k=(seed^(i&0xff))&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
+  r=mapAll(function(b,i){const k=(seed+i)&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
+ }
+ // CBC-like: prev ciphertext / prev plaintext, xor/add/sub, seed brute via magic byte0
+ for(let mode=0;mode<2;mode++)for(let op=0;op<3;op++){
+  const seed=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
+  const out=[];let prev=seed;
+  for(let i=0;i<B.length;i++){const o=(op===0?(B[i]^prev):op===1?(B[i]-prev):(B[i]+prev))&0xff;out.push(o);prev=mode===0?B[i]:o;}
+  r=check(out);if(r)return r;
+ }
+ // rolling arithmetic keystream xor/add/sub solved from magic (any seed/step incl bf=176)
+ for(let op=0;op<3;op++){
+  const ks=[];for(let i=0;i<4;i++)ks.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
   const step=(ks[1]-ks[0])&0xff;
   if(((ks[0]+2*step)&0xff)!==ks[2]||((ks[0]+3*step)&0xff)!==ks[3])continue;
-  const out=[];for(let i=0;i<bytes.length;i++){const k=(ks[0]+i*step)&0xff;const b=bytes[i]&0xff;
-   out.push(op===0?(b^k):op===1?((b-k)&0xff):((b+k)&0xff));}
-  if(isWasmBytes(out))return out;
+  r=mapAll(function(b,i){const k=(ks[0]+i*step)&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
  }
- // single-byte xor/add/sub all keys (magic determines, cheap check)
+ // LCG keystream k=(a*k+c)&255, seed from magic, brute a/c on first 4
+ for(let op=0;op<3;op++){
+  const k0=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
+  const need=[];for(let i=0;i<4;i++)need.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
+  for(let a=0;a<256;a++)for(let c=0;c<256;c++){
+   if(((a*k0+c)&0xff)!==need[1])continue;
+   if(((a*need[1]+c)&0xff)!==need[2]||((a*need[2]+c)&0xff)!==need[3])continue;
+   let k=k0;const out=[];for(let i=0;i<B.length;i++){out.push((op===0?(B[i]^k):op===1?(B[i]-k):(B[i]+k))&0xff);k=(a*k+c)&0xff;}
+   r=check(out);if(r)return r;
+  }
+ }
+ // single-byte xor/add/sub
  for(let k=0;k<256;k++){
-  if(((bytes[0]^k)===0)&&((bytes[1]^k)===0x61)){const out=bytes.map(function(b){return (b^k)&0xff;});if(isWasmBytes(out))return out;}
+  r=mapAll(function(b){return b^k;});if(r)return r;
+  r=mapAll(function(b){return b-k;});if(r)return r;
+  r=mapAll(function(b){return b+k;});if(r)return r;
  }
+ // transforms on reversed bytes (rolling etc) - one level
+ const rr=tryTransformWasmShallow(rev);if(rr)return rr;
+ return null;
+}
+function tryTransformWasmShallow(B){
+ // rolling + single byte on already-reversed array (avoid recursion loops)
+ const magic=[0,0x61,0x73,0x6d];
+ for(let op=0;op<3;op++){
+  const ks=[];for(let i=0;i<4;i++)ks.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
+  const step=(ks[1]-ks[0])&0xff;
+  if(((ks[0]+2*step)&0xff)!==ks[2]||((ks[0]+3*step)&0xff)!==ks[3])continue;
+  const out=[];for(let i=0;i<B.length;i++){const k=(ks[0]+i*step)&0xff;out.push((op===0?(B[i]^k):op===1?(B[i]-k):(B[i]+k))&0xff);}
+  if(isWasmBytes(out)&&out[4]===1&&out[5]===0&&out[6]===0&&out[7]===0)return out;
+ }
+ for(let k=0;k<256;k++){const out=B.map(function(b){return (b^k)&0xff;});if(isWasmBytes(out))return out;}
  return null;
 }
 function tryResolvedWasm(str){
  if(!str||str.length<50)return null;
  const clean=String(str).replace(/\s+/g,"");
- if(/^[A-Za-z0-9+/=]+$/.test(clean)){
-  try{const b=b64ToBytes(clean);const t=tryTransformWasm(b);if(t)return t;}catch(e){}
+ const cands=[clean,clean.split("").reverse().join("")];
+ for(let ci=0;ci<cands.length;ci++){
+  const c=cands[ci];
+  if(/^[A-Za-z0-9+/=_-]+$/.test(c)){
+   try{const b=b64ToBytes(c.replace(/-/g,"+").replace(/_/g,"/"));const t=tryTransformWasm(b);if(t)return t;
+    // double base64: decoded bytes are ascii base64 again
+    let inner="";for(let i=0;i<b.length;i++)inner+=String.fromCharCode(b[i]);
+    inner=inner.replace(/\s+/g,"");
+    if(inner.length>=100&&/^[A-Za-z0-9+/=]+$/.test(inner)){const b2=b64ToBytes(inner);const t2=tryTransformWasm(b2);if(t2)return t2;}
+   }catch(e){}
+  }
  }
  const raw=[];for(let i=0;i<str.length;i++)raw.push(str.charCodeAt(i)&0xff);
  return tryTransformWasm(raw);
@@ -1380,9 +1538,15 @@ function extractResolvedWasm(js){
  return null;
 }
 function atobDiagInfo(js){
- try{const map=buildVarMap(js);const exprs=atobCallExprs(js);
-  return "atobExprs=["+exprs.map(function(e){const v=resolveExpr(e,map.vars,map.arrs,map.nums,0);
-   return safeSnip(e,60)+"=>"+(v?v.length:"null");}).join(";")+"]";
+ try{const map=buildVarMap(js);const exprs=atobCallExprs(js);let hexInfo="";
+  const infos=exprs.map(function(e){const v=resolveExpr(e,map.vars,map.arrs,map.nums,0);
+   if(v&&v.length>=100&&!hexInfo){
+    const clean=String(v).replace(/\s+/g,"");
+    if(/^[A-Za-z0-9+/=]+$/.test(clean)){try{const b=b64ToBytes(clean);hexInfo=" decodedLen="+b.length+" hex16="+bytesHex(b,16);}catch(err){}}
+    if(!hexInfo){const raw=[];for(let i=0;i<v.length;i++)raw.push(v.charCodeAt(i)&0xff);hexInfo=" decodedLen="+raw.length+" hex16="+bytesHex(raw,16);}
+   }
+   return safeSnip(e,60)+"=>"+(v?v.length:"null");});
+  return "atobExprs=["+infos.join(";")+"]"+hexInfo;
  }catch(e){return "atobExprs=err";}
 }
 
@@ -1470,7 +1634,186 @@ function wasmDiagInfo(html,js){
     const kw=["WebAssembly","atob","integrity","device","params","Uint8Array","fetch","instantiate","fromCharCode","charCodeAt"].filter(function(k){return (js||"").indexOf(k)>=0;});
     return "scripts=["+srcs.join(",")+"] longestLit="+longest.length+":"+longest.slice(0,40)+" kw="+kw.join("/");
 }
-function deriveCkeyVkey(integrityJs, wasmOverride) {
+
+/* v9: ProxyPin 真实抓包实证新版完整性:DOM指纹(canvas像素/flex布局/Node常量/
+   location)算 I1IC[5]+A9,wasm 宿主导入 w9.w9t/ll 混入指纹,exports run(A9)
+   返回 ptr,内存 40B ckey(hex)+72B vkey(JSON),postMessage AUTH + sessionStorage。
+   沙箱原样执行完整性 JS:伪造 document/canvas(光栅化)/flex offsetWidth/
+   WebAssembly(Module/Instance 走迷你解释器),截获 ckey/vkey。 */
+function deriveKeysSandbox(integrityJs, v1Url) {
+    let code = String(integrityJs || "");
+    const fnIdx = code.indexOf("function __");
+    if (fnIdx >= 0) code = code.slice(fnIdx);
+    // 去掉 Instance native code 检查(沙箱 Instance 非原生)
+    const htmlCut = code.search(/<\/(scr|body|html)|<!DOCTYPE|<html[\s>]/i);
+    if (htmlCut >= 0) code = code.slice(0, htmlCut);
+    code = code.replace(/}catch\(e\)\{\}\}\)\(\);/g, "}catch(e){throw e}})();");
+    code = code.replace(/if\s*\(\s*Function\.prototype\.toString\.call\([\s\S]*?\)\.indexOf\([\s\S]*?\)\s*===\s*-1\s*\)\s*return\s*;/g, "");
+    let styleText = "";
+    function makeCtx(w, h) {
+        const px = [];
+        for (let i = 0; i < w * h * 4; i++) px.push(0);
+        let m = [1, 0, 0, 1, 0, 0];
+        const ctx = {fillStyle: "#000000",
+            setTransform: function (a, b, c, d, e, f) { m = [a, b, c, d, e, f]; },
+            fillRect: function (x, y, rw, rh) {
+                const col = String(ctx.fillStyle || "#000000");
+                const R = parseInt(col.slice(1, 3), 16) || 0, G = parseInt(col.slice(3, 5), 16) || 0, B = parseInt(col.slice(5, 7), 16) || 0;
+                const det = m[0] * m[3] - m[1] * m[2];
+                if (!det) return;
+                for (let py = 0; py < h; py++) for (let pxx = 0; pxx < w; pxx++) {
+                    const dx = pxx + 0.5 - m[4], dy = py + 0.5 - m[5];
+                    const ux = (m[3] * dx - m[2] * dy) / det, uy = (-m[1] * dx + m[0] * dy) / det;
+                    if (ux >= x && ux < x + rw && uy >= y && uy < y + rh) {
+                        const o = (py * w + pxx) * 4;
+                        px[o] = R; px[o + 1] = G; px[o + 2] = B; px[o + 3] = 255;
+                    }
+                }
+            },
+            getImageData: function (x, y) {
+                const o = (y * w + x) * 4;
+                return {data: [px[o] || 0, px[o + 1] || 0, px[o + 2] || 0, px[o + 3] || 0]};
+            }};
+        return ctx;
+    }
+    function El(tag) {
+        this.tagName = tag; this.children = []; this.style = {}; this.attrs = {};
+        this.className = ""; this._text = ""; this.parent = null; this.width = 0; this.height = 0;
+    }
+    Object.defineProperty(El.prototype, "textContent", {
+        get: function () { return this._text; },
+        set: function (v) { this._text = v; if (this.tagName === "style") styleText = String(v || ""); }
+    });
+    El.prototype.setAttribute = function (k, v) { this.attrs[k] = v; };
+    El.prototype.appendChild = function (c) { c.parent = this; this.children.push(c); return c; };
+    El.prototype.removeChild = function (c) {
+        this.children = this.children.filter(function (x) { return x !== c; });
+        return c;
+    };
+    El.prototype.getContext = function () { return makeCtx(this.width || 64, this.height || 64); };
+    Object.defineProperty(El.prototype, "offsetWidth", {get: function () {
+        let best = null;
+        const re = /([^{}]+)\{width:(\d+)px!important;\}/g;
+        let mm;
+        while ((mm = re.exec(styleText))) {
+            const sel = mm[1].trim(), w = parseInt(mm[2], 10);
+            const m2 = /\[([\w-]+)="([^"]+)"\]>\.([\w-]+)/.exec(sel);
+            if (m2 && this.parent && this.parent.attrs[m2[1]] === m2[2] && this.className === m2[3]) best = w;
+            else if (sel === "." + this.className && best === null) best = w;
+        }
+        if (best !== null) return best;
+        if (this.parent && /display:flex/.test(this.parent.style.cssText || "")) {
+            const W = parseFloat(((this.parent.style.cssText || "").match(/width:([\d.]+)px/) || [])[1] || 0);
+            let fixed = 0, flexSum = 0;
+            for (let i = 0; i < this.parent.children.length; i++) {
+                const f = this.parent.children[i].style.cssText || "";
+                const fg = (f.match(/flex:([\d.]+)/) || [])[1];
+                const wm = f.match(/width:([\d.]+)px/);
+                if (fg !== undefined && parseFloat(fg) === 0) fixed += wm ? parseFloat(wm[1]) : 0;
+                else if (fg) flexSum += parseFloat(fg);
+            }
+            const my = (this.style.cssText || "").match(/flex:([\d.]+)/);
+            if (my && parseFloat(my[1]) > 0 && flexSum > 0) return Math.round((W - fixed) * parseFloat(my[1]) / flexSum);
+            const wm2 = (this.style.cssText || "").match(/width:([\d.]+)px/);
+            return wm2 ? parseFloat(wm2[1]) : 0;
+        }
+        return 0;
+    }});
+    const captured = {};
+    const iframeEl = new El("iframe");
+    iframeEl.contentWindow = {postMessage: function (msg) { captured.msg = msg; }};
+    const documentObj = {
+        body: new El("body"), head: new El("head"), documentElement: new El("html"),
+        createElement: function (t) { return new El(t); },
+        getElementById: function (id) { return id === "play_iframe" ? iframeEl : null; }
+    };
+    function EventTarget() {}
+    function NodeFn() {}
+    NodeFn.COMMENT_NODE = 8; NodeFn.TEXT_NODE = 3; NodeFn.DOCUMENT_NODE = 9; NodeFn.DOCUMENT_FRAGMENT_NODE = 11;
+    function ElementFn() {}
+    function HTMLDivElementFn() {}
+    function StorageFn() {}
+    Object.setPrototypeOf(NodeFn.prototype, EventTarget.prototype);
+    Object.setPrototypeOf(ElementFn.prototype, NodeFn.prototype);
+    Object.setPrototypeOf(HTMLDivElementFn.prototype, ElementFn.prototype);
+    StorageFn.prototype.setItem = function () {};
+    const session = {_v: {},
+        setItem: function (k, v) { this._v[k] = v; },
+        getItem: function (k) { return this._v[k]; }};
+    function WasmModule(bytes) {
+        const arr = [];
+        for (let i = 0; i < bytes.length; i++) arr.push(bytes[i] & 0xff);
+        this._mod = parseWasmModule(arr);
+    }
+    function WasmInstance(modObj, imports) {
+        const mod = modObj._mod;
+        const importFns = [];
+        for (let i = 0; i < mod.imports.length; i++) {
+            const imp = mod.imports[i];
+            const fn = imports && imports[imp.module] && imports[imp.module][imp.name];
+            if (typeof fn !== "function") throw new Error("wasm导入缺失" + imp.module + "." + imp.name);
+            importFns.push(fn);
+        }
+        const exportsObj = {};
+        const self = this;
+        Object.keys(mod.exports).forEach(function (name) {
+            const idx = mod.exports[name];
+            exportsObj[name] = function () {
+                const argv = [];
+                for (let i = 0; i < arguments.length; i++) argv.push(arguments[i] | 0);
+                const rets = wasmInvoke(mod, idx, argv, null, null, 0, {steps: 0}, importFns);
+                return rets.length ? rets[0] : undefined;
+            };
+        });
+        Object.keys(mod.memoryExports).forEach(function (name) {
+            const memObj = {};
+            Object.defineProperty(memObj, "buffer", {get: function () {
+                return (typeof Uint8Array !== "undefined") ? new Uint8Array(mod.memory) : mod.memory.slice();
+            }});
+            exportsObj[name] = memObj;
+        });
+        self.exports = exportsObj;
+        if (mod.startIdx >= 0 && !mod.started) {
+            mod.started = true;
+            wasmInvoke(mod, mod.startIdx, [], null, null, 0, {steps: 0}, importFns);
+        }
+    }
+    const loc = {protocol: "https:", href: v1Url || "https://player.novipnoad.cc/v1/", host: "player.novipnoad.cc"};
+    try {
+        const u = /^(https?:)\/\/([^\/]+)/.exec(v1Url || "");
+        if (u) { loc.protocol = u[1]; loc.host = u[2]; }
+    } catch (e) {}
+    const windowObj = {
+        document: documentObj, EventTarget: EventTarget, Node: NodeFn, Element: ElementFn,
+        HTMLDivElement: HTMLDivElementFn, Storage: StorageFn, location: loc,
+        frameElement: null,
+        WebAssembly: {Module: WasmModule, Instance: WasmInstance},
+        atob: function (x) {
+            const b = b64ToBytes(String(x || ""));
+            let out = "";
+            for (let i = 0; i < b.length; i++) out += String.fromCharCode(b[i]);
+            return out;
+        },
+        sessionStorage: session, top: {}, self: null
+    };
+    windowObj.self = windowObj;
+    const runner = eval("(function(window,document){" + code + "\n;return (typeof __==='function')?__:null;})");
+    const fn = runner(windowObj, documentObj);
+    if (!fn) throw new Error("完整性JS无__函数");
+    fn();
+    const ckey = captured.msg && captured.msg.ckey ? String(captured.msg.ckey) : "";
+    const vkey = session._v.vkey ? String(session._v.vkey) : "";
+    if (!/^[0-9a-f]{40}$/i.test(ckey)) throw new Error("沙箱ckey格式异常 len=" + ckey.length);
+    if (vkey.charAt(0) !== "{") throw new Error("沙箱vkey格式异常 len=" + vkey.length);
+    return {ckey: ckey.toLowerCase(), vkey: vkey};
+}
+
+function deriveCkeyVkey(integrityJs, wasmOverride, v1Url) {
+    if (!wasmOverride) {
+        try { return deriveKeysSandbox(integrityJs, v1Url); } catch (eS) {
+            if (/function __/.test(integrityJs)) throw new Error("沙箱派生失败 " + String(eS && eS.message || eS));
+        }
+    }
     const wasmBytes = wasmOverride || extractWasmBytes(integrityJs);
     if (!wasmBytes) throw new Error("完整性JS无wasm载体");
     const mod = parseWasmModule(wasmBytes);
@@ -1638,7 +1981,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     // 2) wasm 派生 ckey/vkey
     let keys;
     try {
-        keys = deriveCkeyVkey(integrityJs);
+        keys = deriveCkeyVkey(integrityJs, null, v1Url);
     } catch (e1) {
         // v6：完整性 JS 可能 fetch() 一个 .wasm（混淆 URL 字面量），先抓候选
         const candUrls = integrityUrlLiterals(integrityJs).filter(function (u) {
@@ -1670,7 +2013,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
             } catch (e2) {}
         }
         try {
-            keys = deriveCkeyVkey(combined);
+            keys = deriveCkeyVkey(combined, null, v1Url);
             integrityJs = combined;
         } catch (e) {
             throw new Error("直解[wasm]" + String(e && e.message || e) +
@@ -1764,9 +2107,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v7</title></head>" +
+        "<title>NO视频诊断·v9</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v7</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v9</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -1891,15 +2234,15 @@ const logic = {
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             // v4 诊断线路：多集时加第二条「诊断」线路，集 id mode 换 D3、
-            // 集名带 诊断·v7；点诊断集只跑直解，失败原因直接显示出来。
+            // 集名带 诊断·v9；点诊断集只跑直解，失败原因直接显示出来。
             const diagEps = [];
             eps.forEach(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M7|") !== 0) return;
-                diagEps.push(epName.replace(/·v7$/, "") + "诊断·v7$D7|" + epId.slice(3));
+                if (epId.indexOf("M9|") !== 0) return;
+                diagEps.push(epName.replace(/·v9$/, "") + "诊断·v9$D9|" + epId.slice(3));
             });
             const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
             const playUrl = diagEps.length
@@ -1910,9 +2253,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v7") : "v7",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v9") : "v9",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v7】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v9】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -1979,7 +2322,7 @@ const logic = {
             directErrs.join("\n");
 
         // 诊断集：只跑直解，失败把原因显示出来，不回退嗅探、不死等
-        if (mode === "D7") {
+        if (mode === "D9" || mode === "D8" || mode === "D7") {
             return diagPlayResult(diagText);
         }
         lastDiag = diagText + "\n已回退 v1 页嗅探";
