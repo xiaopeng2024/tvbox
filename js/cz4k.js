@@ -10,6 +10,8 @@ const HOSTS = [
 ];
 let goodHost = "", goodProfile = -1, lastDiag = "";
 const cookieJar = {};
+const nextPageCache = {};
+const firstSigCache = {};
 const UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const UA_AND = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
@@ -86,7 +88,7 @@ function errText(e, maxLen) {
     const s = e && e.message ? String(e.message) : String(e || "未知错误");
     return s.length > lim ? s.slice(0, lim) : s;
 }
-function diagItem(stage, e) {
+function diagItem(stage, e, suffix) {
     const full = errText(e, 1600);
     lastDiag = stage + "失败 " + full;
     let name = "⚠ 厂长加载失败·点开看";
@@ -95,20 +97,28 @@ function diagItem(stage, e) {
     else if (/timeout|超时|timed/i.test(full)) name = "⚠ 厂长超时·网络慢";
     else if (/404|为空|无结果|无效/.test(full)) name = "⚠ 厂长无数据·点开看";
     return {
-        vod_id: "cz4k-diag", vod_name: name,
-        vod_pic: "", vod_remarks: "点开看完整诊断"
+        vod_id: suffix ? ("cz4k-diag-" + suffix) : "cz4k-diag",
+        vod_name: name,
+        vod_pic: "",
+        vod_remarks: "点开看完整诊断"
     };
 }
-function diagPage(stage, e) {
-    return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 20, total: 1};
+function diagPage(stage, e, pg) {
+    const page = Math.max(1, parseInt(pg) || 1);
+    return {
+        list: [diagItem(stage, e, page > 1 ? ("p" + page) : "")],
+        page: page, pagecount: page, limit: 20, total: page * 20
+    };
 }
 function decodeEntities(s) {
     return String(s || "")
-        .replace(/&amp;/g, "&")
+        .replace(/&amp;/gi, "&")
         .replace(/&#0*38;/g, "&")
-        .replace(/&quot;/g, "\"")
+        .replace(/&#x0*26;/gi, "&")
+        .replace(/&quot;/gi, "\"")
         .replace(/&#0*39;/g, "'")
-        .replace(/&nbsp;/g, " ");
+        .replace(/&#x0*27;/gi, "'")
+        .replace(/&nbsp;/gi, " ");
 }
 function stripTags(s) {
     return decodeEntities(
@@ -116,14 +126,63 @@ function stripTags(s) {
     ).replace(/\s+/g, " ").trim();
 }
 function attr(tag, name) {
-    const m = String(tag || "").match(new RegExp(name + "\\s*=\\s*[\"']([^\"']*)[\"']", "i"));
-    return m ? decodeEntities(m[1]) : "";
+    const str = String(tag || "");
+    const re = new RegExp("(?:^|[\\s<])" + name + "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))", "i");
+    const m = str.match(re);
+    if (!m) return "";
+    return decodeEntities(m[1] != null ? m[1] : (m[2] != null ? m[2] : (m[3] || "")));
+}
+function encodeUnsafeUrlChars(u) {
+    return String(u || "").replace(/[\r\n\t]/g, "").trim()
+        .replace(/[\s\u0080-\uffff]/g, ch => encodeURIComponent(ch));
+}
+function isPlaceholderImg(u) {
+    return !u || /^data:/i.test(u) ||
+        /(?:blank|loading|grey|gray|lazy|spacer|pixel|placeholder|default[-_]?cover)\.(?:gif|png|jpe?g|webp)(?:\?|$)/i.test(u);
 }
 function absUrl(url, host) {
-    const u = decodeEntities(String(url || "")).trim();
-    if (!u || /^data:/i.test(u) || /blank\.gif/i.test(u)) return "";
+    const u = encodeUnsafeUrlChars(decodeEntities(url));
+    if (!u || /^data:/i.test(u) || /^javascript:/i.test(u)) return "";
     if (u.indexOf("//") === 0) return "https:" + u;
     if (u.indexOf("/") === 0) return host + u;
+    if (!/^https?:\/\//i.test(u) && /^[a-z0-9.-]+\.[a-z]{2,}\//i.test(u)) return "https://" + u;
+    return u;
+}
+// 封面图防盗链与协议统一：升级 HTTPS、老厂长图床走百度图床、防盗链图床补 TVBox 请求头
+function normalizePicUrl(rawUrl, host) {
+    let u = absUrl(rawUrl, host);
+    if (isPlaceholderImg(u)) return "";
+    if (/^http:\/\//i.test(u)) u = "https://" + u.slice(7);
+
+    // 未包百度代理的厂长自建/历史图床，自动套官方同款 gimg1.baidu.com 代理
+    const czImg = u.match(/^https?:\/\/(img\.czzy\d*\.com|img\.czspp\.com|img\.cz01\.org|img\.cz233\.com)\/(.+)$/i);
+    if (czImg) {
+        return "https://gimg1.baidu.com/gimg/app=2001&n=0&g=0n&fmt=jpeg&src=img.czzy66.com/" + czImg[2];
+    }
+    // 已经是百度图床反代：确保内部 src 不带多余 http(s):// 导致反代 403/失败
+    if (/^https:\/\/gimg\d*\.baidu\.com\/gimg\//i.test(u)) {
+        return u.replace(/([?&]src=)https?:\/\//i, "$1");
+    }
+    // 豆瓣图床必须带豆瓣 Referer + 浏览器 UA
+    if (/\.doubanio\.com\//i.test(u)) {
+        return u + "@Referer=https://movie.douban.com/@User-Agent=" + UA_PC;
+    }
+    // 新浪微博图床必须带微博 Referer + 浏览器 UA
+    if (/\.sinaimg\.cn\//i.test(u)) {
+        return u + "@Referer=https://weibo.com/@User-Agent=" + UA_PC;
+    }
+    // 企微 / 微信图床：补浏览器 UA（不带站外 Referer）
+    if (/\.qpic\.cn\//i.test(u)) {
+        return u + "@User-Agent=" + UA_PC;
+    }
+    // 站内自托管图片（如 /wp-content/uploads/）：带站内 Referer + UA + Cookie
+    const hostDomain = String(host || "").replace(/^https?:\/\//i, "");
+    if (hostDomain && u.indexOf("://" + hostDomain + "/") > 0) {
+        let out = u + "@Referer=" + host + "/@User-Agent=" + UA_PC;
+        const ck = buildCookie(host);
+        if (ck && ck.indexOf("@") < 0) out += "@Cookie=" + ck;
+        return out;
+    }
     return u;
 }
 function parseExtend(extend) {
@@ -919,24 +978,35 @@ async function tryUnwrapHtml(html, host, curUrl) {
 
 const WAF_RE = /safeline|slg-title|人机验证|正在进行人机识别|访问已被拦截|Just a moment|cf-browser-verification|Attention Required/i;
 
-/* ---------------- 双通道列表解析（兼容 <li> 切块与任意容器 <a> 聚合） ---------------- */
+/* ---------------- 封面与列表解析 ---------------- */
 function extractImgPic(block, host) {
     const imgRe = /<img[^>]*>/gi;
     let im;
+    let fallbackPic = "";
     while ((im = imgRe.exec(block)) !== null) {
         const tag = im[0];
+        const cls = attr(tag, "class");
+        const preferred = /thumb|lazy|poster|pic/i.test(cls) || /data-(?:original|src)/i.test(tag);
         const candidates = [
             attr(tag, "data-original"),
             attr(tag, "data-src"),
             attr(tag, "data-lazy-src"),
+            attr(tag, "data-lazyload"),
+            attr(tag, "data-url"),
             attr(tag, "data-echo"),
             attr(tag, "src")
         ];
         for (let i = 0; i < candidates.length; i++) {
-            const pic = absUrl(candidates[i], host);
-            if (pic) return pic;
+            const pic = normalizePicUrl(candidates[i], host);
+            if (!pic) continue;
+            if (preferred) return pic;
+            if (!fallbackPic) fallbackPic = pic;
+            break;
         }
     }
+    if (fallbackPic) return fallbackPic;
+    const bg = String(block || "").match(/background(?:-image)?\s*:\s*url\(\s*["']?([^"')]+)["']?\s*\)/i);
+    if (bg) return normalizePicUrl(bg[1], host);
     return "";
 }
 function extractBlockName(block, aTag, aInner) {
@@ -983,7 +1053,7 @@ function parseList(html, host) {
         list.push(obj);
     }
 
-    // 通道1：按 <li 切块扫描（零复杂正则回溯，兼容未闭合/嵌套 <li>）
+    // 通道1：按 <li 切块扫描
     const parts = raw.split(/<li(?:\s[^>]*)?>/i);
     for (let i = 1; i < parts.length; i++) {
         let seg = parts[i];
@@ -1005,7 +1075,7 @@ function parseList(html, host) {
 
     if (list.length) return list;
 
-    // 通道2：全局 <a> 链接扫描 + 同 id 聚合（兼容非 <li> 的 div/article 布局）
+    // 通道2：全局 <a> 扫描聚合
     const aRe = /<a\b([^>]*href\s*=\s*["']?([^"'\s>]*\/movie\/([^"'\s>/?#]+?)\.html[^"'\s>]*)["']?[^>]*)>([\s\S]*?)<\/a>/gi;
     let m;
     while ((m = aRe.exec(raw)) !== null) {
@@ -1014,11 +1084,7 @@ function parseList(html, host) {
         const id = m[3];
         const aTag = "<a " + m[1] + ">";
         const aInner = m[4] || "";
-
-        // 取当前链接前后小窗口辅助找封面和备注（限制不跨越其他电影链接）
-        const winStart = Math.max(0, m.index - 220);
-        const winEnd = Math.min(raw.length, m.index + m[0].length + 320);
-        const win = raw.slice(winStart, winEnd);
+        const win = raw.slice(Math.max(0, m.index - 220), Math.min(raw.length, m.index + m[0].length + 320));
         const pic = extractImgPic(aInner, host) || extractImgPic(win, host);
         const name = extractBlockName(aInner, aTag, aInner) || extractBlockName(win, aTag, aInner);
         const remarks = extractBlockRemarks(aInner) || extractBlockRemarks(win);
@@ -1028,15 +1094,107 @@ function parseList(html, host) {
     return list.filter(it => it.vod_name);
 }
 
-function hasNext(html, pg) {
-    if (/class=["'][^"']*pagenavi[^"']*["'][\s\S]*?(?:下一页|next)/i.test(html)) return true;
-    return new RegExp("/page/" + (pg + 1) + "(?:[\"'/]|$)").test(html);
+/* ---------------- 分页解析（真实下一页链接提取 + 最大页码识别） ---------------- */
+function toRelativePath(href, host) {
+    const u = decodeEntities(String(href || "")).trim().split("#")[0];
+    if (!u || /^javascript:/i.test(u)) return "";
+    if (/^https?:\/\//i.test(u)) {
+        const m = u.match(/^https?:\/\/[^/]+(\/.*)?$/i);
+        return m ? (m[1] || "/") : "";
+    }
+    if (u.indexOf("//") === 0) {
+        const m = u.match(/^\/\/[^/]+(\/.*)?$/);
+        return m ? (m[1] || "/") : "";
+    }
+    if (u.indexOf("/") === 0) return u;
+    if (u.indexOf("?") === 0) return "/" + u;
+    return "/" + u;
 }
-function pageResult(list, pg, more) {
+
+function extractPaging(html, pg, host) {
+    const raw = String(html || "");
+    let nextPath = "";
+    let maxPage = pg;
+
+    // 1. <link rel="next" href="...">
+    const linkNext = raw.match(/<link[^>]+rel\s*=\s*["']?next["']?[^>]*>/i);
+    if (linkNext) {
+        const h = attr(linkNext[0], "href");
+        if (h && !/comment-page/i.test(h)) nextPath = toRelativePath(h, host);
+    }
+
+    // 2. 定位分页栏容器（mibt 主题常用 pagenavi_txt / pagenavi / pagination / nav-links）
+    const navMatch = raw.match(/<div[^>]+class\s*=\s*["'][^"']*(?:pagenavi_txt|pagenavi|pagination|nav-links|page-nav)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i)
+        || raw.match(/<nav[^>]+class\s*=\s*["'][^"']*(?:pagination|navigation)[^"']*["'][^>]*>([\s\S]*?)<\/nav>/i);
+    const scope = navMatch ? navMatch[1] : raw;
+
+    const aRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = aRe.exec(scope)) !== null) {
+        const aTag = "<a " + m[1] + ">";
+        const href = attr(aTag, "href");
+        if (!href || /comment-page|#comments|#respond|^javascript:/i.test(href)) continue;
+
+        const cls = attr(aTag, "class");
+        const rel = attr(aTag, "rel");
+        const txt = stripTags(m[2]).trim();
+        const isNum = /^\d+$/.test(txt);
+        const num = isNum ? parseInt(txt, 10) : 0;
+
+        // 过滤无关链接（若处于全页扫描兜底，只接受明显分页链接）
+        const isPageHref = /\/page\/\d+(?:[/?#]|$)|[?&](?:page|paged)=\d+/i.test(href);
+        if (!navMatch && !isPageHref && !/\bnext\b/i.test(cls) && !/\bnext\b/i.test(rel) && !/^(?:下一页|下页|next|›|»|>)$/i.test(txt)) {
+            continue;
+        }
+
+        if (num > maxPage && num < 5000) maxPage = num;
+        const pm = href.match(/\/page\/(\d+)(?:[/?#]|$)/i) || href.match(/[?&](?:page|paged)=(\d+)/i);
+        if (pm) {
+            const pNum = parseInt(pm[1], 10);
+            if (pNum > maxPage && pNum < 5000) maxPage = pNum;
+            if (pNum === pg + 1 && !nextPath) nextPath = toRelativePath(href, host);
+        }
+
+        if (!nextPath && (
+            /\bnext\b/i.test(cls) ||
+            /\bnext\b/i.test(rel) ||
+            /^(?:下一页|下页|next|›|»|>)$/i.test(txt) ||
+            num === pg + 1
+        )) {
+            nextPath = toRelativePath(href, host);
+        }
+    }
+
+    // 额外扫描分页栏纯文本里的最大页码（如“共 10 页”）
+    if (navMatch) {
+        const tm = stripTags(navMatch[1]).match(/(?:共|\/)\s*(\d+)\s*页?/);
+        if (tm) {
+            const tNum = parseInt(tm[1], 10);
+            if (tNum > maxPage && tNum < 5000) maxPage = tNum;
+        }
+    }
+
+    const hasMore = Boolean(nextPath) || maxPage > pg;
     return {
-        list: list, page: pg, pagecount: more ? 999 : pg,
-        limit: Math.max(list.length, 1),
-        total: more ? 999 * 20 : (pg - 1) * 20 + list.length
+        hasMore: hasMore,
+        nextPath: nextPath,
+        pagecount: hasMore ? Math.max(maxPage, pg + 1) : pg
+    };
+}
+
+function listSig(list) {
+    return list.slice(0, 3).map(it => it.vod_id).join(",");
+}
+
+function pageResult(list, pg, paging) {
+    const pc = paging && paging.hasMore ? Math.max(paging.pagecount || (pg + 1), pg + 1) : pg;
+    const lim = Math.max(list.length, 1);
+    return {
+        list: list,
+        page: pg,
+        pagecount: pc,
+        limit: lim,
+        total: pc > pg ? pc * lim : (pg - 1) * lim + list.length
     };
 }
 
@@ -1134,26 +1292,45 @@ async function fetchPage(path, validator) {
 /* ---------------- 业务 ---------------- */
 const hasValidList = (html, host) => parseList(html, host || HOSTS[0]).length > 0;
 
-function buildCategoryPaths(tid, page, tag) {
-    const pgSuf = page > 1 ? "/page/" + page : "";
+function buildCategoryPaths(tid, page, tag, cacheKey) {
     const out = [];
     const add = p => { if (p && out.indexOf(p) < 0) out.push(p); };
 
+    // 1. 翻页时最高优先级：直接用上一页分页栏抓到的真实下一页链接
+    if (page > 1 && nextPageCache[cacheKey + ":" + page]) {
+        add(nextPageCache[cacheKey + ":" + page]);
+    }
+
+    const pgSuf = page > 1 ? "/page/" + page : "";
+    const pgSufSlash = page > 1 ? "/page/" + page + "/" : "";
+
     if (tag) {
         add("/movie_bt_tags/" + encodeURIComponent(tag) + pgSuf);
+        if (page > 1) add("/movie_bt_tags/" + encodeURIComponent(tag) + pgSufSlash);
         add("/movie_bt/movie_bt_tags/" + encodeURIComponent(tag) +
             (tid && tid !== "movie_bt" ? "/movie_bt_series/" + encodeURIComponent(SERIES_FALLBACK[tid] || tid) : "") +
             pgSuf);
+        if (page > 1) add("/movie_bt_tags/" + encodeURIComponent(tag) + "?paged=" + page);
         return out;
     }
     if (!tid || tid === "movie_bt") {
-        add("/movie_bt/" + (page > 1 ? "page/" + page : ""));
+        add(page > 1 ? ("/movie_bt/page/" + page) : "/movie_bt/");
+        if (page > 1) add("/movie_bt/page/" + page + "/");
+        if (page > 1) add("/movie_bt/?paged=" + page);
         if (page === 1) add("/");
         return out;
     }
-    add("/" + encodeURIComponent(tid) + pgSuf);
+
+    const encTid = encodeURIComponent(tid);
+    add("/" + encTid + pgSuf);
+    if (page > 1) {
+        add("/" + encTid + pgSufSlash);
+        add("/" + encTid + "?paged=" + page);
+    }
     if (SERIES_FALLBACK[tid]) {
-        add("/movie_bt/movie_bt_series/" + encodeURIComponent(SERIES_FALLBACK[tid]) + pgSuf);
+        const s = encodeURIComponent(SERIES_FALLBACK[tid]);
+        add("/movie_bt/movie_bt_series/" + s + pgSuf);
+        if (page > 1) add("/movie_bt/movie_bt_series/" + s + pgSufSlash);
     }
     return out;
 }
@@ -1182,22 +1359,44 @@ const logic = {
         const page = Math.max(1, parseInt(pg) || 1);
         const ext = parseExtend(extend);
         const tag = ext.tag || "";
-        const paths = buildCategoryPaths(tid, page, tag);
+        const cacheKey = "cat:" + (tid || "movie_bt") + ":" + tag;
+        const paths = buildCategoryPaths(tid, page, tag, cacheKey);
         const errs = [];
+        const p1Sig = page > 1 ? (firstSigCache[cacheKey] || "") : "";
 
         for (let i = 0; i < paths.length; i++) {
             try {
                 const r = await fetchPage(paths[i], hasValidList);
                 const list = parseList(r.html, r.host);
-                if (list.length) return pageResult(list, page, hasNext(r.html, page));
-                errs.push("[" + paths[i] + "] 列表为空(" + shortTag(r.html, 200) + ")");
-            } catch (e) { errs.push(errText(e, 380)); }
+                if (!list.length) {
+                    errs.push("[" + paths[i] + "] 列表为空");
+                    continue;
+                }
+                const sig = listSig(list);
+                // 若第 2 页及以后返回与第 1 页完全重复的片单，说明该翻页路径无效，继续尝试下一候选路径
+                if (page > 1 && p1Sig && sig === p1Sig) {
+                    errs.push("[" + paths[i] + "] 与第1页重复");
+                    continue;
+                }
+                if (page === 1) firstSigCache[cacheKey] = sig;
+
+                const paging = extractPaging(r.html, page, r.host);
+                if (paging.nextPath) {
+                    nextPageCache[cacheKey + ":" + (page + 1)] = paging.nextPath;
+                }
+                return pageResult(list, page, paging);
+            } catch (e) { errs.push(errText(e, 340)); }
         }
-        return diagPage("分类", new Error(errs.join("\n")));
+
+        // 翻页全部命中 404/重复时视为已到末页，避免阻塞列表
+        if (page > 1 && errs.every(s => /404|重复|空/.test(s))) {
+            return {list: [], page: page, pagecount: page, limit: 20, total: (page - 1) * 20};
+        }
+        return diagPage("分类", new Error(errs.join("\n")), page);
     },
     async detailContent(ids) {
         const id = String((Array.isArray(ids) ? ids[0] : ids) || "");
-        if (id === "cz4k-diag") {
+        if (id.indexOf("cz4k-diag") === 0) {
             return {
                 list: [{
                     vod_id: id, vod_name: "⚠ 厂长资源诊断",
@@ -1215,10 +1414,7 @@ const logic = {
             const html = r.html;
             const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
             const dyimg = html.match(/class=["'][^"']*dyimg[^"']*["'][\s\S]*?<img[^>]*>/i);
-            let pic = "";
-            if (dyimg) {
-                pic = absUrl(attr(dyimg[0], "data-original") || attr(dyimg[0], "data-src") || attr(dyimg[0], "src"), r.host);
-            }
+            const pic = dyimg ? extractImgPic(dyimg[0], r.host) : "";
             const vod = {
                 vod_id: id, vod_name: h1 ? stripTags(h1[1]) : id,
                 vod_pic: pic, vod_remarks: "", vod_content: ""
@@ -1305,23 +1501,40 @@ const logic = {
     },
     async searchContent(wd, quick, pg) {
         const page = Math.max(1, parseInt(pg) || 1);
-        const kw = encodeURIComponent(String(wd || "").trim());
-        const paths = [
-            "/nimasile?q=" + kw + (page > 1 ? "&page=" + page : ""),
-            (page > 1 ? "/page/" + page : "/") + "?s=" + kw,
-            "/xssearch?q=" + kw + (page > 1 ? "&page=" + page : "")
-        ];
+        const rawWd = String(wd || "").trim();
+        const kw = encodeURIComponent(rawWd);
+        const cacheKey = "search:" + rawWd;
+        const paths = [];
+        const add = p => { if (p && paths.indexOf(p) < 0) paths.push(p); };
+
+        if (page > 1 && nextPageCache[cacheKey + ":" + page]) {
+            add(nextPageCache[cacheKey + ":" + page]);
+        }
+        add("/nimasile?q=" + kw + (page > 1 ? "&page=" + page : ""));
+        add((page > 1 ? "/page/" + page : "/") + "?s=" + kw);
+        add("/xssearch?q=" + kw + (page > 1 ? "&page=" + page : ""));
+
         const errs = [];
+        const p1Sig = page > 1 ? (firstSigCache[cacheKey] || "") : "";
         for (let i = 0; i < paths.length; i++) {
             try {
                 const r = await fetchPage(paths[i]);
                 const list = parseList(r.html, r.host);
-                if (list.length) return pageResult(list, page, hasNext(r.html, page));
-                errs.push("[" + paths[i] + "] 无结果");
+                if (!list.length) {
+                    errs.push("[" + paths[i] + "] 无结果");
+                    continue;
+                }
+                const sig = listSig(list);
+                if (page > 1 && p1Sig && sig === p1Sig) continue;
+                if (page === 1) firstSigCache[cacheKey] = sig;
+
+                const paging = extractPaging(r.html, page, r.host);
+                if (paging.nextPath) nextPageCache[cacheKey + ":" + (page + 1)] = paging.nextPath;
+                return pageResult(list, page, paging);
             } catch (e) { errs.push(errText(e, 260)); }
         }
-        if (page > 1) return {list: [], page: page, pagecount: page, limit: 20, total: 0};
-        return diagPage("搜索", new Error(errs.join("\n")));
+        if (page > 1) return {list: [], page: page, pagecount: page, limit: 20, total: (page - 1) * 20};
+        return diagPage("搜索", new Error(errs.join("\n")), page);
     },
     async playerContent(flag, id) {
         const epId = String(id || "");
