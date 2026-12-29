@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v15(完整性变体随机:直解自动重试6次重拉v1换变体+轮换播放镜像,总预算~10s;沙箱扩覆盖canvas默认尺寸/style.setProperty/Node属性/4值指纹捕获;集M15·v15诊断D15)
+// NO视频 novipnoad TVBox JS 源 v16(单线路在线播放,集名无后缀;直解自动重试8次:空/短v1立即同镜像重试再轮换镜像,每跳超时v1 6s/player.php/jsapi 5s,总预算~15s;直链内存缓存TTL 10分钟同集重播秒开;详情异步预取首集;诊断只在简介尾部)
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
@@ -48,6 +48,9 @@ const nextPageCache = {};
 const firstSigCache = {};
 const playHtmlCache = {};
 const playCacheKeys = [];
+const directLinkCache = {};   // vid -> {url,header,ts} 成功直链缓存
+const directInflight = {};    // vid -> Promise 进行中直解（预取/去重）
+const DIRECT_CACHE_TTL = 10 * 60 * 1000;
 
 const CLASSES = [
     {type_id: "tv", type_name: "剧集"},
@@ -605,10 +608,10 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const v = normalizeVid(epVid);
         if (!v || seen[v]) return;
         seen[v] = 1;
-        let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
+        let cleanName = String(epName || "").replace(/[$#]/g, " ").trim()
+            .replace(/·v\d+$/, "").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        const mode = isSingle ? "S" : "M15";
-        if (!isSingle && cleanName.indexOf("v15") < 0) cleanName += "·v15";
+        const mode = isSingle ? "S" : "M16";
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
@@ -628,7 +631,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
 
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v15") + "$" + (isSingle ? "S" : "M15") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集") + "$" + (isSingle ? "S" : "M16") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -2085,7 +2088,11 @@ async function fetchPlayFollow(url, headers, cookieHost, timeoutMs) {
     return r;
 }
 async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs) {
-    const hopTimeout = timeoutMs || 5000;
+    // v16: 每跳超时不收太紧（v15 总预算10s/每跳最低1.2s，真机弱网 v1
+    // 返回空体 HTTP200 L0）。v1 6s、player.php/jsapi 5s，剩余预算内取小。
+    const budget = timeoutMs || 15000;
+    const v1Timeout = Math.max(2500, Math.min(6000, budget));
+    const hopTimeout = Math.max(2000, Math.min(5000, budget));
     const detailUrl = host + refPath;
     const docHeaders = {
         "User-Agent": UA_PC,
@@ -2093,6 +2100,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Accept-Encoding": "identity",
         "Upgrade-Insecure-Requests": "1",
+        "Connection": "keep-alive",
         "Referer": detailUrl
     };
     const v1Url = playHost + "/v1/?url=" + encodeOnce(vid) +
@@ -2100,7 +2108,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
         "&ref=" + refPath;
     let r1;
     try {
-        r1 = await fetchPlayFollow(v1Url, docHeaders, playHost, hopTimeout);
+        r1 = await fetchPlayFollow(v1Url, docHeaders, playHost, v1Timeout);
     } catch (e) {
         const err = new Error("直解v1请求失败 " + String(e && e.message || e));
         err.stage = "v1";
@@ -2108,7 +2116,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
     }
     if (r1.code >= 400 || !r1.content || r1.content.length < 300 || isGarbled(r1.content) || isChallenge(r1.content)) {
         const err = new Error("直解v1加载失败 HTTP" + r1.code + " " + preview(r1.content, r1.headers));
-        err.stage = "v1";
+        err.stage = (!r1.content || r1.content.length < 300) ? "v1-empty" : "v1";
         throw err;
     }
     const v1Html = r1.content;
@@ -2150,7 +2158,9 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
                 if (wb) keys = deriveCkeyVkey(integrityJs, wb);
             } catch (e3) {}
         }
-        if (!keys) {
+        if (!keys && integrityJs.indexOf("atob") < 0 && integrityJs.indexOf("WebAssembly") < 0) {
+        // v16: 外链脚本（jquery/player-rtc）实证无 wasm，默认不拉，
+        // 仅完整性 JS 无 atob/WebAssembly 载体迹象时才兜底拉取。
         let combined = integrityJs + "\n" + v1Html;
         const srcs = [];
         let sm; const srcRe2 = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
@@ -2171,6 +2181,11 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
                 " integrityLen=" + integrityJs.length +
                 " " + integrityDiagInfo(integrityJs));
         }
+        }
+        if (!keys) {
+            throw new Error("直解[wasm]" + String(e1 && e1.message || e1) +
+                " integrityLen=" + integrityJs.length +
+                " " + integrityDiagInfo(integrityJs));
         }
     }
     let vkey;
@@ -2197,6 +2212,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Accept-Encoding": "identity",
+        "Connection": "keep-alive",
         "Cache-Control": "no-cache",
         "Pragma": "no-cache",
         "Priority": "u=0, i",
@@ -2226,37 +2242,76 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
     };
 }
 async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
-    // v15: 完整性 JS 变体每次拉 v1 随机，个别变体沙箱指纹算错致 ckey 乱码
-    // （真机时好时坏）。自动重试至多 6 次：每次重拉 v1 换变体、轮换播放
-    // 镜像，直到 ckey 合法且 jsapi 解密成功；总预算约 10 秒快速失败。
-    const mirrors = [];
-    function addMirror(h) {
-        if (!h) return;
-        const httpsH = String(h).replace(/^http:\/\//i, "https://").replace(/\/+$/, "");
-        if (mirrors.indexOf(httpsH) < 0) mirrors.push(httpsH);
-    }
-    addMirror(playerHost);
-    addMirror("https://player.novipnoad.cc");
-    HOSTS.forEach(function (h) {
-        addMirror(h.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player."));
-    });
-    const deadline = Date.now() + 10000;
-    let lastErr = null;
-    for (let i = 0; i < 6; i++) {
-        const remain = deadline - Date.now();
-        if (i > 0 && remain < 1200) break;
-        // 每跳超时随剩余预算收紧，单次尝试不拖垮总预算
-        const hopTimeout = Math.max(1200, Math.min(3500, Math.floor(remain / 3)));
-        const playHost = mirrors[i % mirrors.length];
-        try {
-            return await directDecodeAttempt(vid, pkey, refPath, host, playHost, hopTimeout);
-        } catch (e) {
-            lastErr = e;
+    // v16: 成功直链内存缓存（TTL 10 分钟），同集重播/切回秒开；
+    // 进行中去重，详情预取与点播共用同一次直解。
+    const cached = directLinkCache[vid];
+    if (cached && Date.now() - cached.ts < DIRECT_CACHE_TTL) return cached;
+    if (directInflight[vid]) return directInflight[vid];
+    const task = (async function () {
+        // 完整性变体随机 + 弱网空 v1：自动重试至多 8 次、总预算约 15 秒。
+        // 空/短 v1 先同镜像立即重试一次（多为瞬时空响应），再轮换镜像。
+        const mirrors = [];
+        function addMirror(h) {
+            if (!h) return;
+            const httpsH = String(h).replace(/^http:\/\//i, "https://").replace(/\/+$/, "");
+            if (mirrors.indexOf(httpsH) < 0) mirrors.push(httpsH);
         }
+        addMirror("https://player.novipnoad.cc");
+        addMirror(playerHost);
+        HOSTS.forEach(function (h) {
+            addMirror(h.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player."));
+        });
+        const deadline = Date.now() + 15000;
+        let lastErr = null;
+        let mi = 0;
+        for (let i = 0; i < 8; i++) {
+            const remain = deadline - Date.now();
+            if (i > 0 && remain < 2000) break;
+            const playHost = mirrors[mi % mirrors.length];
+            try {
+                const direct = await directDecodeAttempt(vid, pkey, refPath, host, playHost, remain);
+                if (direct && direct.url) {
+                    direct.ts = Date.now();
+                    directLinkCache[vid] = direct;
+                    return direct;
+                }
+                lastErr = new Error("直解无地址 " + playHost);
+                mi++;
+            } catch (e) {
+                lastErr = e;
+                // 空 v1：同镜像立即重试（不推进镜像），其余错误换镜像换变体
+                if (!(e && e.stage === "v1-empty" && i % 2 === 0)) mi++;
+            }
+        }
+        throw lastErr || new Error("直解失败");
+    })();
+    directInflight[vid] = task;
+    try {
+        return await task;
+    } finally {
+        if (directInflight[vid] === task) delete directInflight[vid];
     }
-    throw lastErr || new Error("直解失败");
 }
-
+function prefetchFirstEpisode(eps, detailId, host, playerHost) {
+    // 详情加载后异步预取首集直链入缓存，点播时命中秒开。
+    // 仅壳有异步 http（globalThis.http 返回 Promise）时才跑，避免同步
+    // req 阻塞详情返回；失败静默，点播时正常直解。
+    try {
+        if (!eps || !eps.length) return;
+        const dollar = eps[0].indexOf("$");
+        if (dollar < 0) return;
+        const parts = eps[0].slice(dollar + 1).split("|");
+        if (!/^M\d+$/.test(parts[0] || "")) return;
+        const vid = normalizeVid(parts[1] || "");
+        const pkey = safeUnencode(parts[2] || "");
+        if (!vid || !pkey || directLinkCache[vid] || directInflight[vid]) return;
+        const g = globalThis.http;
+        if (typeof g !== "function") return;
+        const refPath = detailId.indexOf("/") === 0 ? detailId : ("/" + detailId);
+        const p = directDecodePlay(vid, pkey, refPath, host, playerHost);
+        if (p && typeof p.catch === "function") p.catch(function () {});
+    } catch (e) {}
+}
 /* ---------------- 诊断线路（v7）：直解失败原因可见化 ----------------
  * 诊断集（mode D7）只跑直解、不回退嗅探；失败时把原因做成一页大字 HTML
  * 经壳本地 proxy 返回给嗅探 WebView（proxy 恒 200 规范不变），同时写入
@@ -2269,9 +2324,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v15</title></head>" +
+        "<title>NO视频诊断</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v15</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2390,39 +2445,20 @@ const logic = {
 
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
-            const diagEps = [];
-            eps.forEach(function (ep) {
-                const dollar = ep.indexOf("$");
-                if (dollar < 0) return;
-                const epName = ep.slice(0, dollar);
-                const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M15|") !== 0) return;
-                diagEps.push(epName.replace(/·v15$/, "") + "诊断·v15$D15|" + epId.slice(4));
-            });
-            const backupEps = eps.map(function (ep) {
-                const dollar = ep.indexOf("$");
-                if (dollar < 0) return ep;
-                const epId = ep.slice(dollar + 1);
-                return epId.indexOf("M15|") === 0
-                    ? ep.slice(0, dollar + 1) + "B15|" + epId.slice(4) : ep;
-            });
-            const playFrom = diagEps.length ? "在线播放$$$备用$$$诊断" : "在线播放";
-            const playUrl = diagEps.length
-                ? (eps.join("#") + "$$$" + backupEps.join("#") + "$$$" + diagEps.join("#"))
-                : eps.join("#");
+            prefetchFirstEpisode(eps, id, r.host, playerHost);
             return {
                 list: [{
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v15") : "v15",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集") : "",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v15】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断】\n" + lastDiag)
                         : desc,
-                    vod_play_from: playFrom,
-                    vod_play_url: playUrl
+                    vod_play_from: "在线播放",
+                    vod_play_url: eps.join("#")
                 }]
-            };
+                        };
         } catch (e) {
             const d = diagItem("详情", e, 1);
             return {
@@ -2456,37 +2492,20 @@ const logic = {
             };
         }
 
-        // v15: 在线播放/备用/诊断三线同走直解 parse:0（真机实证诊断线能播、
-        // 正常线回退嗅探卡死）。备用线先试镜像播放域名再试 cc。
-        const isBackup = mode === "B15" || mode === "B14" || String(flag || "").indexOf("备用") >= 0;
-        const directHosts = isBackup
-            ? [playerHost, "https://player.novipnoad.cc"]
-            : ["https://player.novipnoad.cc", playerHost];
-        for (let hi = directHosts.length - 1; hi > 0; hi--) {
-            if (directHosts[hi] === directHosts[0]) directHosts.splice(hi, 1);
-        }
-        const directErrs = [];
-        for (let di = 0; di < directHosts.length; di++) {
-            try {
-                const direct = await directDecodePlay(vid, pkey, refPath, host, directHosts[di]);
-                if (direct && direct.url) {
-                    return {
-                        parse: 0,
-                        jx: 0,
-                        url: direct.url,
-                        header: direct.header
-                    };
-                }
-                directErrs.push(directHosts[di] + " 直解无地址");
-            } catch (e) {
-                directErrs.push(directHosts[di] + " " + String(e && e.message || e));
+        // v16: 单线路在线播放直解 parse:0（兼容旧 M/B/D 集 id）。
+        // 失败诊断只写简介尾部（lastDiag），不再提示切备用线。
+        try {
+            const direct = await directDecodePlay(vid, pkey, refPath, host, playerHost);
+            if (direct && direct.url) {
+                lastDiag = "";
+                return {parse: 0, jx: 0, url: direct.url, header: direct.header};
             }
+            throw new Error("直解无地址");
+        } catch (e) {
+            const diagText = "多集直解失败 vid=" + vid + " ref=" + refPath + "\n" +
+                String(e && e.message || e);
+            return diagPlayResult(diagText + "\n请稍后重试本集");
         }
-        const diagText = "多集直解失败 vid=" + vid + " ref=" + refPath + "\n" +
-            directErrs.join("\n");
-
-        // 不再回退 v1 页嗅探（真机卡死）；失败显示诊断页，切备用线重试。
-        return diagPlayResult(diagText + "\n请切「备用」线路重试");
     },
     proxy(params) {
         try {
