@@ -5,22 +5,21 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@c4ae290da49f93017d5b6a90df1a41aa53e15cc3/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@e521da63e09566c6bf394ce0873e5a41d9f248d8/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
 
-在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js` 会在同一镜像下解析。
+在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
 
 配置只带 `sites`，不带 spider/lives/parses/wallpaper/doh 等字段。
 
-## 源列表（1 个，更新于 2026-12-29）
+## 源列表（2 个，更新于 2026-12-29）
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
 | 苹果影视 | `js/aptv.js` | aptv8.com，CatVod JS 源（经 lib/dual.js 兼容新旧壳）；home 静态返回零请求，分类/搜索/详情/播放串行容错；大类：热门/电影/电视剧/动漫/短剧/综艺/漫剧/海外剧；大类下挂板块、地区、年份、标签、更新状态、排序筛选。封面为站点加密 .tvi 图片，vod_pic 走壳本地代理、源内 proxy 解密后返回；proxy 失败一律返回 200 占位图；分类/搜索时并行预取本页+下一页封面入缓存。分页为无状态分片。播放只放游客能播的线路（线路2），VIP1 需付费不放死线路，服务端开放试用会自动带上。接口失败时列表显示诊断条目 |
-
-厂长资源已于 2026-12-29 移除：站前雷池 WAF 在真机上同时拦 JS 源与 Java jar 源（csp_Czzy jar 已确认加载、弹出「By 共创已加载」，但分类仍为空、壳回退豆瓣主页），故删除全局 spider 与厂长条目。旧 JS 源 `js/cz4k.js` 保留在仓库但配置不再引用。
+| 厂长资源 | `js/cz4k.js` | cz4k.com，CatVod JS 源；home 静态返回 20 个大类 + 29 个类型标签筛选（真机分类可加载）；三域名（cz4k.com/4kcz.com/czzy.top）× 三套请求头画像轮换，搜索走 `/nimasile/?q=`，详情多线路，封面明文直连，播放页三种已知形态解码。注意：站前雷池 WAF 目前在真机上拦资源请求（列表只出诊断条目），2026-12-29 应用户要求以 JS 版重新加回，待外部修复资源加载与播放；不带 jar/全局 spider，无「By 共创已加载」提示 |
 
 ## 目录
 
