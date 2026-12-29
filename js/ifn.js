@@ -1,6 +1,6 @@
 // IFN (cn1.ifn.watch) CatVod JS 源
 // 仅依赖 lib/dual.js 既有的 {dual, httpFull}，不修改 dual.js。
-import {dual, httpFull, isLegacy} from "../lib/dual.js";
+import {dual, httpFull} from "../lib/dual.js";
 
 const HOST = "https://cn1.ifn.watch";
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -379,90 +379,6 @@ async function detail(id) {
     };
 }
 
-/* ---------------- m3u8 分片改写 ----------------
-   实测（2026-12-29）：playlistPath 本身已带 ?ts=true&reslo=false，
-   但 m3u8 内分片是 pipecdn 直链，非浏览器 UA 请求 403，播放器
-   自带 UA 被拦。浏览器播放走 ts1-ts10.ifn.watch/api/ts?url= 代理，
-   该代理裸请求 206。故源内拉 m3u8 把分片改写为 ts 代理，
-   经壳本地 proxy 下发改写后的 m3u8。 */
-let proxyUrlFn = null;
-const m3u8Cache = {};
-let m3u8Seq = 0;
-function utf8ToB64(str) {
-    const bytes = unescape(encodeURIComponent(str));
-    let bin = "";
-    for (let i = 0; i < bytes.length; i += 8192) bin += bytes.slice(i, i + 8192);
-    return btoa(bin);
-}
-function rewriteM3u8(text, baseUrl) {
-    let n = 0;
-    const lines = String(text).split(/\r?\n/).map(function (line) {
-        const t = line.trim();
-        if (!t || t.charAt(0) === "#") return line;
-        let seg = t;
-        if (!/^https?:\/\//i.test(seg)) {
-            const m = /^(https?:\/\/[^/]+)(\/.*)?$/.exec(baseUrl);
-            seg = seg.charAt(0) === "/" ? (m[1] + seg) : (baseUrl.replace(/\/[^/]*$/, "/") + seg);
-        }
-        n++;
-        return "https://ts" + ((n % 10) + 1) + ".ifn.watch/api/ts?url=" + encodeURIComponent(seg);
-    });
-    return {text: lines.join("\n"), segs: n};
-}
-function localProxyUrl(params) {
-    if (proxyUrlFn) {
-        try {
-            const r = proxyUrlFn(params);
-            if (typeof r === "string" && r) return r;
-        } catch (e) {}
-    }
-    let base = "";
-    try { if (typeof getProxy === "function") base = getProxy(true); } catch (e) {}
-    if (typeof base !== "string" || !base) base = "http://127.0.0.1:9978/proxy?do=js";
-    const qs = Object.keys(params).map(function (k) { return k + "=" + encodeURIComponent(params[k]); }).join("&");
-    return base + (base.indexOf("?") >= 0 ? "&" : "?") + qs;
-}
-async function proxiedPlayUrl(playUrl, deadline) {
-    const remain = deadline - Date.now();
-    if (remain < 1200) return "";
-    const ms = Math.min(3500, remain);
-    const r = await withTimeout(httpFull(playUrl, {
-        method: "get",
-        headers: {"User-Agent": UA, "Referer": HOST + "/", "Accept-Encoding": "identity"},
-        timeout: ms
-    }), ms + 800, "播放列表");
-    if (!r || r.code >= 400 || !r.content || r.content.indexOf("#EXTM3U") < 0) return "";
-    const rw = rewriteM3u8(r.content, playUrl);
-    if (!rw.segs) return "";
-    const id = "m" + (++m3u8Seq) + "_" + Date.now();
-    const keys = Object.keys(m3u8Cache);
-    if (keys.length > 4) keys.slice(0, keys.length - 4).forEach(function (k) { delete m3u8Cache[k]; });
-    m3u8Cache[id] = rw.text;
-    return localProxyUrl({type: "m3u8", id: id});
-}
-function proxyParam(params, key) {
-    try {
-        let p = params;
-        if (typeof p === "string") {
-            const t = p.trim();
-            if (t.charAt(0) === "{") { try { p = JSON.parse(t); } catch (e) { p = null; } }
-            if (!p || typeof p !== "object") {
-                p = {};
-                t.split("&").forEach(function (pair) {
-                    const i = pair.indexOf("=");
-                    if (i > 0) p[pair.slice(0, i)] = pair.slice(i + 1);
-                });
-            }
-        }
-        let v = p && p[key];
-        if (Array.isArray(v)) v = v[0];
-        if (v == null) return "";
-        v = String(v);
-        try { v = decodeURIComponent(v); } catch (e) {}
-        return v;
-    } catch (e) { return ""; }
-}
-
 async function play(flag, id) {
     const parts = String(id || "").split("|");
     let mediaId = parts[0] || "";
@@ -520,10 +436,6 @@ async function play(flag, id) {
             if (playUrl.indexOf("ts=true") < 0) {
                 playUrl += (playUrl.indexOf("?") >= 0 ? "&" : "?") + "ts=true&reslo=false";
             }
-            try {
-                const local = await proxiedPlayUrl(playUrl, deadline);
-                if (local) return {parse: 0, url: local, header: {"User-Agent": UA, "Referer": HOST + "/"}};
-            } catch (e) {}
             return {
                 parse: 0,
                 url: playUrl,
@@ -613,28 +525,9 @@ const logic = {
         try { return await play(flag, id); }
         catch (e) { return diagPlayResult(errText(e)); }
     },
-    setProxyUrl(fn) { proxyUrlFn = fn; },
+    setProxyUrl(fn) {},
     proxy(params) {
-        const type = proxyParam(params, "type");
-        const id = proxyParam(params, "id");
-        if (type === "m3u8" && id && m3u8Cache[id]) {
-            const text = m3u8Cache[id];
-            const hdrs = {"Cache-Control": "no-store"};
-            if (isLegacy() || !proxyUrlFn) {
-                return [200, "application/vnd.apple.mpegurl", utf8ToB64(text), hdrs, 1];
-            }
-            const bytes = unescape(encodeURIComponent(text));
-            const arr = [];
-            for (let i = 0; i < bytes.length; i++) arr.push(bytes.charCodeAt(i));
-            return [200, "application/vnd.apple.mpegurl", arr, hdrs];
-        }
-        return [
-            200,
-            "image/png",
-            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=",
-            {"Cache-Control": "no-store"},
-            1
-        ];
+        return [200, "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=", {"Cache-Control": "no-store"}, 1];
     }
 };
 
