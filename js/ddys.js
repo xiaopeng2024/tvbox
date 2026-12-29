@@ -1,4 +1,5 @@
-// 低端影视 ddys.io TVBox JS 源 v5 紧急防卡: homeVod零请求秒回, raceHosts JS硬截止(壳timeout不认也不挂), ddys独占2.5s后镜像竞速, 分类总封顶6s
+// 低端影视 ddys.io TVBox JS 源 v6 抓包对齐: TVBox旧Windows UA无sec-ch无cookie被CF403, 网页安卓Chrome159+sec-ch+Sec-Fetch+PHPSESSID为200; 全请求改安卓浏览器画像+cookie jar+403换画像重试
+// v5 紧急防卡: homeVod零请求秒回, raceHosts JS硬截止, ddys独占后镜像竞速, 分类总封顶6s
 // v4 (2026-12-30 用户网页 ddys.io 秒开, 镜像真机卡几分钟)
 // v4: ddys.io 第一优先独占先发(浏览器头 UA/Referer/Accept-Language), 镜像只作延迟后备,
 //     不再竞速抢带宽; 胜出 host 记住后续直走; 封面改 img.ddys.io(实测同图200);
@@ -18,8 +19,48 @@ import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 // 实测镜像速度 beauty .85s < homes .98s < lol 1.24s, 最快优先; ddys.io CF403 放最后短超时
 const HOSTS = ["https://ddys.io", "https://dduanys.beauty", "https://dduanys.homes", "https://dduanys.lol"];
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Connection": "keep-alive"};
+// 抓包实证(2026-12-30): TVBox Windows Chrome136 无 sec-ch 无 cookie -> ddys.io CF403;
+// 网页 Android Chrome159 Mobile + sec-ch-ua/platform/mobile + Sec-Fetch navigate + 全 Accept + PHPSESSID -> 200。
+// cookie 只有 PHPSESSID(无 cf_clearance), 由响应 Set-Cookie 现取存 jar, 不写死任何抓包值。
+const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
+const UA_WV = "Mozilla/5.0 (Linux; Android 10; K; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/159.0.0.0 Mobile Safari/537.36";
+const cookieJar = {}; // host -> "PHPSESSID=..." 运行时现取
+function docHeaders(host, profile) {
+    const h = {"User-Agent": profile === 1 ? UA_WV : UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/jxl,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
+        "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
+        "sec-ch-ua": "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
+        "sec-ch-ua-mobile": "?1", "sec-ch-ua-platform": "\"Android\"",
+        "Upgrade-Insecure-Requests": "1", "Connection": "keep-alive"};
+    if (profile === 1) { // 网页点进详情的画像: same-origin navigate
+        h["Sec-Fetch-Site"] = "same-origin"; h["Sec-Fetch-Mode"] = "navigate";
+        h["Sec-Fetch-Dest"] = "empty"; h["Referer"] = host + "/movie";
+    } else { // 网页直达分类的画像: none navigate document
+        h["Cache-Control"] = "max-age=0"; h["dnt"] = "1";
+        h["Sec-Fetch-Site"] = "none"; h["Sec-Fetch-Mode"] = "navigate";
+        h["Sec-Fetch-User"] = "?1"; h["Sec-Fetch-Dest"] = "document";
+        h["Referer"] = host + "/";
+    }
+    if (cookieJar[host]) h["Cookie"] = cookieJar[host];
+    return h;
+}
+function saveCookie(host, r) {
+    try {
+        const hdrs = (r && r.headers) || {};
+        let sc = hdrs["set-cookie"] || hdrs["Set-Cookie"] || hdrs["SET-COOKIE"];
+        if (!sc) for (const k in hdrs) if (/^set-cookie$/i.test(k)) { sc = hdrs[k]; break; }
+        if (!sc) return;
+        const arr = Array.isArray(sc) ? sc : [sc];
+        const pairs = [];
+        arr.forEach(function (v) {
+            String(v).split(/,(?=\s*[A-Za-z0-9_\-]+=)/).forEach(function (part) {
+                const m = /^\s*([A-Za-z0-9_\-]+)=([^;]*)/.exec(part);
+                if (m) pairs.push(m[1] + "=" + m[2]);
+            });
+        });
+        if (pairs.length) cookieJar[host] = pairs.join("; ");
+    } catch (e) {}
+}
 let goodHost = HOSTS[0];
 const badUntil = {}; // host -> 冷却到期时间, 失败镜像 30s 内跳过(全坏时才重试)
 const hostMs = {}; // host -> 实测耗时 EMA, 按此排序优先最快镜像
@@ -92,6 +133,7 @@ function asyncHttp(url, options) {
             return p.then(function (res) {
                 if (typeof res === "string") return {code: 200, content: res};
                 return {code: res && res.code != null ? Number(res.code) : 200,
+                    headers: (res && (res.headers || res.header)) || {},
                     content: res && res.content != null ? String(res.content)
                         : (res && res.body != null ? String(res.body) : "")};
             });
@@ -113,28 +155,46 @@ function raceHosts(hosts, path, timeoutMs, attempts, hedgeMs) {
     // JS 硬截止: 壳可能不认 timeout 选项, 请求挂住时靠 setTimeout 强制结算,
     // 绝不让分类/主页等几分钟。对冲启动全部 host(间隔 600ms), 首个有效胜出。
     return new Promise(function (resolve, reject) {
-        let settled = false, failed = 0, lastErr = null;
-        const timers = [];
+        let settled = false, failed = 0, lastErr = null, launched = 0;
+        const timers = [], launchers = [];
+        function launchNext() { // 前一 host 已快速失败(如403)就立即启动下一镜像, 不等对冲间隔
+            if (settled || launched >= hosts.length) return;
+            const i = launched; if (timers[i]) { try { clearTimeout(timers[i]); } catch (e) {} }
+            launchers[i]();
+        }
         function finish(fn, v) {
             if (settled) return; settled = true;
             timers.forEach(function (t) { try { clearTimeout(t); } catch (e) {} });
             fn(v);
         }
         if (typeof setTimeout === "function") {
-            timers.push(setTimeout(function () {
+            timers[99] = setTimeout(function () {
                 attempts.push("硬截止" + timeoutMs + "ms");
                 finish(reject, lastErr || new Error("超时" + timeoutMs + "ms"));
-            }, timeoutMs));
+            }, timeoutMs);
         }
         hosts.forEach(function (host, i) {
             const launch = function () {
-                if (settled) return;
+                if (settled || launch.done) return; launch.done = true; launched++;
                 const t0 = Date.now();
-                const p = asyncHttp(host + path, {headers: Object.assign({}, DOC_HEADERS, {Referer: host + "/"}), timeout: timeoutMs});
+                // ddys.io 403 时同 host 换网页画像重试一次(403 回得快, 不拖镜像对冲); 镜像只用画像0
+                const attempt = function (profile) {
+                    const q = asyncHttp(host + path, {headers: docHeaders(host, profile), timeout: timeoutMs});
+                    if (!q) return null;
+                    return q.then(function (r) {
+                        saveCookie(host, r);
+                        if (r && r.code === 403 && profile === 0 && host === HOSTS[0]) {
+                            attempts.push(host.replace("https://", "") + " 403p0/" + (Date.now() - t0) + "ms换画像");
+                            return attempt(1) || r;
+                        }
+                        return r;
+                    });
+                };
+                const p = attempt(0);
                 if (!p) {
                     attempts.push(host.replace("https://", "") + " 无异步");
                     failed++; lastErr = new Error("无异步http");
-                    if (failed >= hosts.length) finish(reject, lastErr);
+                    if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
                     return;
                 }
                 p.then(function (r) {
@@ -144,7 +204,7 @@ function raceHosts(hosts, path, timeoutMs, attempts, hedgeMs) {
                     if (bad) {
                         noteHost(host, ms, false); failed++;
                         lastErr = new Error(bad + " " + host);
-                        if (failed >= hosts.length) finish(reject, lastErr);
+                        if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
                         return;
                     }
                     noteHost(host, ms, true);
@@ -154,11 +214,12 @@ function raceHosts(hosts, path, timeoutMs, attempts, hedgeMs) {
                     attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
                     noteHost(host, ms, false); failed++;
                     lastErr = e;
-                    if (failed >= hosts.length) finish(reject, lastErr);
+                    if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
                 });
             };
+            launchers[i] = launch;
             if (i === 0 || typeof setTimeout !== "function") launch();
-            else timers.push(setTimeout(launch, i * (hedgeMs || 600)));
+            else timers[i] = setTimeout(launch, i * (hedgeMs || 600));
         });
     });
 }
@@ -190,7 +251,8 @@ async function fetchPage(path, budgetMs, useCache) {
             const t0 = Date.now();
             try {
                 const r = await httpFull(hosts[i] + path,
-                    {headers: Object.assign({}, DOC_HEADERS, {Referer: hosts[i] + "/"}), timeout: Math.max(600, Math.min(remain, 1800))});
+                    {headers: docHeaders(hosts[i], 0), timeout: Math.max(600, Math.min(remain, 1800))});
+                saveCookie(hosts[i], r);
                 const ms = Date.now() - t0;
                 const bad = validPage(r, path);
                 attempts.push(hosts[i].replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
@@ -289,7 +351,7 @@ function parseDetail(html, vid) {
 function probeUrl(url, timeoutMs) {
     const cached = probeCache[url];
     if (cached && Date.now() - cached.t < 300000) return Promise.resolve(cached);
-    const p = asyncHttp(url, {headers: {"User-Agent": UA, "Referer": goodHost + "/"}, timeout: timeoutMs || 3000});
+    const p = asyncHttp(url, {headers: {"User-Agent": UA, "Referer": goodHost + "/", "Accept": "*/*", "sec-ch-ua": "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"", "sec-ch-ua-mobile": "?1", "sec-ch-ua-platform": "\"Android\"", "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "video"}, timeout: timeoutMs || 3000});
     if (!p) return Promise.resolve(null); // 无异步通道: 不探活, 直接播
     const t0 = Date.now();
     const capped = (typeof setTimeout === "function") ? Promise.race([p,
@@ -393,7 +455,7 @@ const logic = {
             const url = decodeURIComponent(String(id || ""));
             if (!/^https?:\/\/[^\s#]+\.(m3u8|mp4)(\?[^\s#]*)?$/i.test(url))
                 throw new Error("播放地址非法: " + url.slice(0, 120));
-            const header = {"User-Agent": UA, "Referer": goodHost + "/"};
+            const header = {"User-Agent": UA, "Referer": goodHost + "/", "sec-ch-ua": "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"", "sec-ch-ua-mobile": "?1", "sec-ch-ua-platform": "\"Android\""};
             const play = function (u) { return {parse: 0, jx: 0, url: encodePlayUrl(u), header: header}; };
             if (!/\.m3u8(\?|$)/i.test(url)) return play(url);
             const cands = [url].concat(lineAlt[url] || []);
