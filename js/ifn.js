@@ -1,6 +1,6 @@
 // IFN (cn1.ifn.watch) CatVod JS 源
 // 仅依赖 lib/dual.js 既有的 {dual, httpFull}，不修改 dual.js。
-import {dual, httpFull} from "../lib/dual.js";
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOST = "https://cn1.ifn.watch";
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
@@ -436,9 +436,11 @@ async function play(flag, id) {
             if (playUrl.indexOf("ts=true") < 0) {
                 playUrl += (playUrl.indexOf("?") >= 0 ? "&" : "?") + "ts=true&reslo=false";
             }
+            let url = "";
+            try { url = await proxiedPlayUrl(playUrl, deadline); } catch (e) { url = ""; }
             return {
                 parse: 0,
-                url: playUrl,
+                url: url || playUrl,
                 header: {"User-Agent": UA, "Referer": HOST + "/"}
             };
         }
@@ -452,6 +454,121 @@ async function play(flag, id) {
         throw stageErr("令牌", new Error(errMsg));
     }
     throw stageErr("令牌", new Error("播放失败"));
+}
+
+
+/* ---- m3u8 分片改写 ts 代理，经壳本地 proxy 同步下发 ----
+   旧壳 dual.safeProxy: proxy 返回 Promise 直接换占位图，故 proxy 必须同步；
+   改写在 playerContent(可异步)预先做好存缓存，proxy 只查缓存。 */
+let proxyUrlFn = null;
+const m3u8Cache = {};
+const m3u8Order = [];
+function b64OfText(text) {
+    const bytes = [];
+    for (let i = 0; i < text.length; i++) {
+        let c = text.charCodeAt(i);
+        if (c < 128) bytes.push(c);
+        else if (c < 2048) { bytes.push(192 | (c >> 6), 128 | (c & 63)); }
+        else { bytes.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63)); }
+    }
+    const B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i], b = bytes[i + 1], c = bytes[i + 2];
+        out += B[a >> 2] + B[((a & 3) << 4) | ((b || 0) >> 4)] +
+            (b == null ? "=" : B[((b & 15) << 2) | ((c || 0) >> 6)]) +
+            (c == null ? "=" : B[c & 63]);
+    }
+    return out;
+}
+function absUrl(base, u) {
+    if (/^https?:\/\//i.test(u)) return u;
+    const m = /^(https?:\/\/[^\/]+)(\/[^?#]*)?/.exec(base);
+    if (!m) return u;
+    if (u.indexOf("//") === 0) return base.split(":")[0] + ":" + u;
+    if (u.charAt(0) === "/") return m[1] + u;
+    const dir = (m[2] || "/").replace(/[^\/]*$/, "");
+    return m[1] + dir + u;
+}
+function rewriteM3u8(text, baseUrl) {
+    let n = 0;
+    const wrap = function (u) {
+        const abs = absUrl(baseUrl, u.trim());
+        if (/^https:\/\/ts\d+\.ifn\.watch\//i.test(abs)) return abs;
+        n++;
+        return "https://ts" + ((n - 1) % 10 + 1) + ".ifn.watch/api/ts?url=" + encodeURIComponent(abs);
+    };
+    const lines = String(text).split(/\r?\n/).map(function (line) {
+        const t = line.trim();
+        if (!t) return line;
+        if (t.charAt(0) === "#") return line.replace(/URI="([^"]+)"/g, function (_, u) { return 'URI="' + wrap(u) + '"'; });
+        return wrap(t);
+    });
+    return {text: lines.join("\n"), segments: n};
+}
+function m3u8ProxyUrl(id) {
+    if (proxyUrlFn) {
+        try {
+            const r = proxyUrlFn({type: "m3u8", id: id});
+            if (typeof r === "string" && r) return r;
+        } catch (e) {}
+    }
+    let base = "";
+    try { if (typeof getProxy === "function") base = getProxy(true); } catch (e) {}
+    if (typeof base !== "string" || !base) base = "http://127.0.0.1:9978/proxy?do=js";
+    return base + "&type=m3u8&id=" + encodeURIComponent(id);
+}
+function proxyParam(params, key) {
+    try {
+        let p = params;
+        if (typeof p === "string") {
+            const t = p.trim();
+            if (t.charAt(0) === "{") { try { p = JSON.parse(t); } catch (e) { p = null; } }
+            if (!p || typeof p !== "object") {
+                p = {};
+                t.split("&").forEach(function (pair) {
+                    const i = pair.indexOf("=");
+                    if (i > 0) p[pair.slice(0, i)] = pair.slice(i + 1);
+                });
+            }
+        }
+        let v = p && p[key] != null ? p[key] : "";
+        if (Array.isArray(v)) v = v.length ? v[0] : "";
+        v = String(v || "");
+        try { v = decodeURIComponent(v); } catch (e) {}
+        return v;
+    } catch (e) { return ""; }
+}
+const PLACEHOLDER = [200, "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=", {"Cache-Control": "no-store"}, 1];
+function m3u8Proxy(params) {
+    try {
+        if (proxyParam(params, "type") !== "m3u8") return PLACEHOLDER;
+        const hit = m3u8Cache[proxyParam(params, "id")];
+        if (!hit || Date.now() - hit.at > 3600000) return PLACEHOLDER;
+        const headers = {"Cache-Control": "no-store"};
+        if (isLegacy() || !proxyUrlFn)
+            return [200, "application/vnd.apple.mpegurl", b64OfText(hit.text), headers, 1];
+        const bytes = [];
+        for (let i = 0; i < hit.text.length; i++) bytes.push(hit.text.charCodeAt(i) & 255);
+        return [200, "application/vnd.apple.mpegurl", bytes, headers];
+    } catch (e) { return PLACEHOLDER; }
+}
+async function proxiedPlayUrl(playUrl, deadline) {
+    const remain = deadline - Date.now();
+    if (remain < 1200) return "";
+    const r = await httpFull(playUrl, {
+        method: "get",
+        headers: {"User-Agent": UA, "Referer": HOST + "/", "Accept-Encoding": "identity"},
+        timeout: Math.min(4000, remain)
+    });
+    if (r.code >= 400 || !r.content || r.content.indexOf("#EXTM3U") < 0) return "";
+    const rw = rewriteM3u8(r.content, playUrl);
+    if (!rw.segments) return "";
+    const id = "ifn" + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+    m3u8Cache[id] = {text: rw.text, at: Date.now()};
+    m3u8Order.push(id);
+    while (m3u8Order.length > 4) delete m3u8Cache[m3u8Order.shift()];
+    return m3u8ProxyUrl(id);
 }
 
 function diagPlayResult(msg) {
@@ -525,10 +642,8 @@ const logic = {
         try { return await play(flag, id); }
         catch (e) { return diagPlayResult(errText(e)); }
     },
-    setProxyUrl(fn) {},
-    proxy(params) {
-        return [200, "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=", {"Cache-Control": "no-store"}, 1];
-    }
+    setProxyUrl(fn) { proxyUrlFn = fn; },
+    proxy(params) { return m3u8Proxy(params); }
 };
 
 export default dual(logic);
