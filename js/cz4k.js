@@ -14,9 +14,25 @@
 //  3) wp_nonce 混淆脚本：CryptoJS 垫片 + eval 解出 url。
 import {dual, http} from "../lib/dual.js";
 
-const HOSTS = ["https://www.cz4k.com", "https://www.4kcz.com", "https://czzy.top"];
-let goodHost = "";
-const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+const HOSTS = ["https://www.4kcz.com", "https://czzy.top", "https://www.cz4k.com"];
+let goodHost = "", goodProfile = -1, lastDiag = "";
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+// 雷池 WAF 按 TLS 指纹+请求头画像拦截（实证：curl/OpenSSL 指纹全 403，
+// Java 指纹可过）。壳 req 是 OkHttp，画像尽量贴近能过的 Java 爬虫
+// (gongchuang Czzy.java)：PC UA + 完整 Accept + Connection: close、无 cookie；
+// 再备移动 UA+esc cookie（drpy 厂长规则画像）、iPhone UA 两套兜底轮换。
+const PROFILES = [
+    host => ({"User-Agent": UA,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Referer": host + "/", "Upgrade-Insecure-Requests": "1",
+        "Connection": "close"}),
+    host => ({"User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36",
+        "Accept-Language": "zh-CN,zh;q=0.9", "Referer": host + "/",
+        "Cookie": "esc_search_captcha=1"}),
+    host => ({"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 13_2_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.0.3 Mobile/15E148 Safari/604.1",
+        "Accept-Language": "zh-CN,zh;q=0.9", "Referer": host + "/"})
+];
 
 /* ---------------- 分类/筛选字典（静态嵌入） ---------------- */
 const CLASSES = [
@@ -55,8 +71,17 @@ function errText(e) {
     return s.length > 140 ? s.slice(0, 140) : s;
 }
 function diagItem(stage, e) {
-    return {vod_id: "cz4k-diag", vod_name: "⚠ 厂长资源请求失败（截图发我）",
-        vod_pic: "", vod_remarks: stage + ": " + errText(e)};
+    const msg = errText(e);
+    lastDiag = stage + "失败\n" + msg +
+        "\n\n厂长站前有雷池 WAF，会按 IP/网络拦截：开着 VPN 时出口 IP 常被拦，" +
+        "请关掉 VPN（或换节点）再进；手机浏览器能打开 www.4kcz.com 时源一般就能用。" +
+        "\n截图时请把这一页一起发我。";
+    let name = "⚠ 厂长加载失败·点开看";
+    if (/403|WAF/.test(msg)) name = "⚠ 厂长403·WAF拦截";
+    else if (/timeout|超时|timed/i.test(msg)) name = "⚠ 厂长超时·网络慢";
+    else if (/为空|无结果/.test(msg)) name = "⚠ 厂长无数据·点开看";
+    return {vod_id: "cz4k-diag", vod_name: name,
+        vod_pic: "", vod_remarks: "关VPN再试·点开看详情"};
 }
 function diagPage(stage, e) {
     return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 20, total: 1};
@@ -79,25 +104,30 @@ function parseExtend(extend) {
     return extend;
 }
 
-// 带域名兜底的页面拉取：WAF 拦截页/403/空响应视为失败切下一域名。
+// 带域名+请求头画像兜底的页面拉取：WAF 拦截页/403/空响应视为失败，
+// 换下一套画像/域名；成功记住组合，后续请求直达。
 async function fetchPage(path) {
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS;
+    const order = goodProfile >= 0
+        ? [goodProfile].concat(PROFILES.map((_, i) => i).filter(i => i !== goodProfile))
+        : PROFILES.map((_, i) => i);
     const errs = [];
-    for (let i = 0; i < hosts.length; i++) {
-        const host = hosts[i];
-        try {
-            const html = await http(host + path, {headers: {
-                "User-Agent": UA, "Accept-Language": "zh-CN,zh;q=0.9",
-                "Referer": host + "/",
-                "Cookie": "esc_search_captcha=1"
-            }});
-            if (!html || html.length < 50) throw new Error("响应为空");
-            if (/safeline|slg-title|人机验证|正在进行人机识别/.test(html))
-                throw new Error("WAF拦截");
-            goodHost = host;
-            return {host: host, html: html};
-        } catch (e) {
-            errs.push(host.replace("https://", "") + " " + errText(e));
+    for (let hi = 0; hi < hosts.length; hi++) {
+        const host = hosts[hi];
+        for (let oi = 0; oi < order.length; oi++) {
+            const pi = order[oi];
+            try {
+                const html = await http(host + path, {headers: PROFILES[pi](host)});
+                if (!html || html.length < 50) throw new Error("响应为空");
+                if (/safeline|slg-title|人机验证|正在进行人机识别|访问已被拦截/.test(html))
+                    throw new Error("WAF拦截");
+                goodHost = host; goodProfile = pi;
+                return {host: host, html: html};
+            } catch (e) {
+                errs.push(host.replace("https://", "") + " " + errText(e));
+                // 非 403/WAF 的错误（如 404）换画像无意义，直接换域名
+                if (!/403|WAF|为空|timeout|超时|timed|network|Network/i.test(errText(e))) break;
+            }
         }
     }
     throw new Error(errs.join("; "));
@@ -305,6 +335,12 @@ const logic = {
     },
     async detailContent(ids) {
         const id = String((ids && ids[0]) || "");
+        if (id === "cz4k-diag") {
+            return {list: [{vod_id: id, vod_name: "⚠ 厂长资源诊断",
+                vod_pic: "", vod_remarks: "关VPN再试",
+                vod_content: lastDiag || "暂无错误详情，重新进分类再点开本条。",
+                vod_play_from: "诊断", vod_play_url: "无播放$cz4k-diag"}]};
+        }
         try {
             const r = await fetchPage("/movie/" + encodeURIComponent(id) + ".html");
             const html = r.html;
@@ -365,15 +401,17 @@ const logic = {
             vod.vod_play_url = groups.map(g => g.join("#")).join("$$$");
             return {list: [vod]};
         } catch (e) {
-            return {list: [{vod_id: id, vod_name: "⚠ 厂长资源详情失败（截图发我）",
-                vod_pic: "", vod_remarks: errText(e),
+            const d = diagItem("详情", e);
+            return {list: [{vod_id: id, vod_name: d.vod_name,
+                vod_pic: "", vod_remarks: d.vod_remarks, vod_content: lastDiag,
                 vod_play_from: "诊断", vod_play_url: "失败$cz4k-diag"}]};
         }
     },
     async searchContent(wd, quick, pg) {
         const page = Math.max(1, parseInt(pg) || 1);
         const kw = encodeURIComponent(String(wd || "").trim());
-        const paths = [(page > 1 ? "/page/" + page : "/") + "?s=" + kw,
+        const paths = ["/nimasile/?q=" + kw,
+            (page > 1 ? "/page/" + page : "/") + "?s=" + kw,
             "/xssearch?q=" + kw + (page > 1 ? "&page=" + page : "")];
         let lastErr = null;
         for (let i = 0; i < paths.length; i++) {
