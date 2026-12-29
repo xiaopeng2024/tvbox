@@ -5,7 +5,7 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@9d0b4df9e5868295028bac0e4a7ef0180f4d503d/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@fd1c878adbbea107442657256a1303b25c5bb84d/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
@@ -18,13 +18,13 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
-| 苹果影视 | `js/aptv.js` | aptv8.com，自包含单文件（只依赖壳提供的 catvod 模块）；大类：热门/电影/电视剧/动漫/短剧/综艺/漫剧/海外剧；大类下挂板块、地区、年份、标签、更新状态、排序筛选。封面为站点加密图片，壳内不显示封面 |
+| 苹果影视 | `js/aptv.js` | aptv8.com，CatVod JS 源（经 lib/dual.js 兼容新旧壳）；home 静态返回零请求，分类/搜索/详情/播放串行容错；大类：热门/电影/电视剧/动漫/短剧/综艺/漫剧/海外剧；大类下挂板块、地区、年份、标签、更新状态、排序筛选。封面为站点加密图片，壳内不显示封面 |
 
 ## 目录
 
 - `config.json` — 主配置（仅 sites）
 - `js/` — CatVod JS 源，配置里用 `./js/xxx.js` 引用
-- `lib/` — 旧版共用垫片，当前源已内联，不再引用
+- `lib/` — dual.js/catvod.js 共用适配层（与 qist/tvbox 已验证源同结构），JS 源经 `../lib/dual.js` 引用，不要删
 - `py/` — Python 源，配置里用 `./py/xxx.py` 引用
 - `jar/` — 本地 jar 目录（当前未使用）
 
