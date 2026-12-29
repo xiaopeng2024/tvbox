@@ -1,59 +1,81 @@
-// 厂长资源 (cz4k.com) CatVod JS 源
-// 仅依赖 dual.js 既有的 {dual, http, httpFull}，不修改 dual.js。
+// 厂长资源 (4kcz.com / cz4k.com / czzy.site / czzy.top) CatVod JS 源
+// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不改动 dual.js。
 import {dual, http, httpFull} from "../lib/dual.js";
 
-const HOSTS = ["https://www.4kcz.com", "https://www.cz4k.com", "https://czzy.top"];
+const HOSTS = [
+    "https://www.4kcz.com",
+    "https://www.cz4k.com",
+    "https://www.czzy.site",
+    "https://czzy.top"
+];
 let goodHost = "", goodProfile = -1, lastDiag = "";
 const cookieJar = {};
-const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const UA_AND = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
+// 首选干净 PC/Android 请求头（不强塞 esc_search_captcha cookie），仅兜底画像带 cookie
 const PROFILES = [
     host => ({
-        "User-Agent": UA,
+        "User-Agent": UA_PC,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Referer": host + "/",
-        "Upgrade-Insecure-Requests": "1",
-        "Sec-Fetch-Dest": "document",
-        "Sec-Fetch-Mode": "navigate",
-        "Sec-Fetch-Site": "same-origin"
+        "Upgrade-Insecure-Requests": "1"
     }),
     host => ({
-        "User-Agent": "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+        "User-Agent": UA_AND,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
         "Referer": host + "/"
     }),
     host => ({
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1",
+        "User-Agent": UA_AND,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Referer": host + "/"
+        "Referer": host + "/",
+        "Cookie": "esc_search_captcha=1"
     })
 ];
 
-/* ---------------- 分类/筛选字典 ---------------- */
+/* ---------------- 分类/筛选字典（对齐站点实测导航结构） ---------------- */
 const CLASSES = [
-    ["movie_bt", "全部"], ["zhanchangtuijian", "站长推荐"],
-    ["dyy", "电影"], ["dianshiju", "电视剧"], ["dohua", "动画"],
-    ["guochanju", "国产剧"], ["mj", "美剧"], ["hj", "韩剧"], ["rj", "日剧"],
-    ["hwj", "海外剧（其他）"], ["huayudianying", "华语电影"],
-    ["meiguodianying", "欧美电影"], ["ribendianying", "日本电影"],
-    ["hanguodianying", "韩国电影"], ["yingguodianying", "英国电影"],
-    ["faguodianying", "法国电影"], ["yindudianying", "印度电影"],
-    ["eluosidianying", "俄罗斯电影"], ["jianadadianying", "加拿大电影"],
-    ["huiyuanzhuanqu", "会员专区"]
+    ["movie_bt", "全部"],
+    ["zuixindianying", "最新电影"],
+    ["dbtop250", "豆瓣Top250"],
+    ["gaofenyingshi", "高分影视"],
+    ["gcj", "国产剧"],
+    ["meijutt", "美剧"],
+    ["hanjutv", "韩剧"],
+    ["riju", "日剧"],
+    ["haiwaijuqita", "海外剧"],
+    ["fanju", "番剧"],
+    ["dongmanjuchangban", "剧场版"],
+    ["huayudianying", "华语电影"],
+    ["oumeidianying", "欧美电影"],
+    ["hanguodianying", "韩国电影"],
+    ["ribendianying", "日本电影"],
+    ["yindudianying", "印度电影"],
+    ["eluosidianying", "俄罗斯电影"],
+    ["jianadadianying", "加拿大电影"]
 ];
+const SERIES_FALLBACK = {
+    gcj: "guochanju",
+    meijutt: "mj",
+    hanjutv: "hj",
+    riju: "rj",
+    haiwaijuqita: "hwj",
+    fanju: "dohua",
+    oumeidianying: "meiguodianying"
+};
 const TAGS = [
-    ["", "全部"], ["chuanji", "传记"], ["etet", "儿童"], ["maoxian", "冒险"],
-    ["juqing", "剧情"], ["dozuo", "动作"], ["doman", "动漫"], ["dhh", "动画"],
-    ["lishi", "历史"], ["guzhuang", "古装"], ["tongxing", "同性"],
-    ["xiju", "喜剧"], ["qihuan", "奇幻"], ["jiating", "家庭"],
-    ["kubu", "恐怖"], ["xuanyi", "悬疑"], ["qingse", "情色"],
-    ["kingsong", "惊悚"], ["zhanzhen", "战争"], ["gw", "歌舞"],
-    ["wuxia", "武侠"], ["zainan", "灾难"], ["aiqing", "爱情"],
-    ["fanzui", "犯罪"], ["dp", "短片"], ["kh", "科幻"], ["jlpp", "纪录片"],
-    ["xb", "西部"], ["yd", "运动"], ["yy", "音乐"]
+    ["", "全部"], ["juqing", "剧情"], ["xiju", "喜剧"], ["dozuo", "动作"],
+    ["aiqing", "爱情"], ["kh", "科幻"], ["dhh", "动画"], ["xuanyi", "悬疑"],
+    ["kingsong", "惊悚"], ["kubu", "恐怖"], ["fanzui", "犯罪"], ["qihuan", "奇幻"],
+    ["maoxian", "冒险"], ["zhanzhen", "战争"], ["lishi", "历史"], ["guzhuang", "古装"],
+    ["wuxia", "武侠"], ["jiating", "家庭"], ["chuanji", "传记"], ["jlpp", "纪录片"],
+    ["doman", "动漫"], ["zainan", "灾难"], ["yy", "音乐"], ["gw", "歌舞"],
+    ["yd", "运动"], ["xb", "西部"], ["etet", "儿童"], ["dp", "短片"],
+    ["tongxing", "同性"], ["qingse", "情色"]
 ];
 function filters() {
     const tag = {
@@ -67,15 +89,16 @@ function filters() {
 
 /* ---------------- 工具 ---------------- */
 function errText(e, maxLen) {
-    const lim = maxLen || 240;
+    const lim = maxLen || 360;
     const s = e && e.message ? String(e.message) : String(e || "未知错误");
     return s.length > lim ? s.slice(0, lim) : s;
 }
 function diagItem(stage, e) {
-    const full = errText(e, 1000);
+    const full = errText(e, 1400);
     lastDiag = stage + "失败\n" + full;
     let name = "⚠ 厂长加载失败·点开看";
     if (/403|468|WAF|验证/.test(full)) name = "⚠ 厂长WAF拦截·点开看";
+    else if (/解包失败/.test(full)) name = "⚠ 厂长加密解包失败·点开看";
     else if (/timeout|超时|timed/i.test(full)) name = "⚠ 厂长超时·网络慢";
     else if (/为空|无结果|无效/.test(full)) name = "⚠ 厂长无数据·点开看";
     return {
@@ -86,19 +109,26 @@ function diagItem(stage, e) {
 function diagPage(stage, e) {
     return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 20, total: 1};
 }
+function decodeEntities(s) {
+    return String(s || "")
+        .replace(/&amp;/g, "&")
+        .replace(/&#0*38;/g, "&")
+        .replace(/&quot;/g, "\"")
+        .replace(/&#0*39;/g, "'")
+        .replace(/&nbsp;/g, " ");
+}
 function stripTags(s) {
-    return String(s || "").replace(/<script[\s\S]*?<\/script>/gi, " ")
-        .replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ")
-        .replace(/&amp;/g, "&").replace(/&quot;/g, "\"").replace(/&#39;/g, "'")
-        .replace(/\s+/g, " ").trim();
+    return decodeEntities(
+        String(s || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ")
+    ).replace(/\s+/g, " ").trim();
 }
 function attr(tag, name) {
     const m = String(tag || "").match(new RegExp(name + "\\s*=\\s*[\"']([^\"']*)[\"']", "i"));
-    return m ? m[1] : "";
+    return m ? decodeEntities(m[1]) : "";
 }
 function absUrl(url, host) {
-    const u = String(url || "").trim();
-    if (!u || /^data:/i.test(u)) return "";
+    const u = decodeEntities(String(url || "")).trim();
+    if (!u || /^data:/i.test(u) || /blank\.gif/i.test(u)) return "";
     if (u.indexOf("//") === 0) return "https:" + u;
     if (u.indexOf("/") === 0) return host + u;
     return u;
@@ -110,22 +140,17 @@ function parseExtend(extend) {
     }
     return extend;
 }
-function pagePreview(html, code) {
+// 把 < > 转成 [ ]，防止 TVBox 详情页渲染时把 HTML 片段吞成空白
+function pagePreview(html, code, path) {
     const raw = String(html || "");
     const titleM = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = titleM ? stripTags(titleM[1]).slice(0, 40) : "";
-    const srcs = [];
-    const sr = /<script[^>]+src=["']([^"']+)["']/gi;
-    let sm;
-    while ((sm = sr.exec(raw)) !== null && srcs.length < 3) srcs.push(sm[1]);
-    const snip = raw.replace(/\s+/g, " ").slice(0, 220);
-    return "[code=" + code + " len=" + raw.length +
-        (title ? " title=" + title : "") +
-        (srcs.length ? " js=" + srcs.join(",") : "") +
-        "] " + snip;
+    const snip = raw.replace(/\s+/g, " ").slice(0, 140).replace(/</g, "[").replace(/>/g, "]");
+    return "(" + (path || "") + " code=" + code + " len=" + raw.length +
+        (title ? " title=" + title : "") + ") " + snip;
 }
 
-/* ---------------- 编码与纯 JS AES（CBC / CTR / GCM） ---------------- */
+/* ---------------- 纯 JS AES（AES-128/192/256 CBC/CTR/GCM） ---------------- */
 const SBOX = new Array(256), INV_SBOX = new Array(256);
 (function buildSbox() {
     const p = new Array(256), q = new Array(256);
@@ -301,7 +326,7 @@ function b64Encode(bytes) {
 }
 function toBytes(input, encoding) {
     if (input == null) return [];
-    if (input._bytes) return input._bytes.slice();
+    if (input._bytes) return input._bytes.slice(input._read || 0);
     if (Array.isArray(input)) return input.slice();
     if (typeof ArrayBuffer !== "undefined") {
         if (input instanceof ArrayBuffer) return Array.from(new Uint8Array(input));
@@ -312,6 +337,9 @@ function toBytes(input, encoding) {
         if (encoding === "hex") return hexToBytes(input);
         if (encoding === "base64") return b64Decode(input);
         return binStrToBytes(input);
+    }
+    if (typeof input === "object" && typeof input.bytes === "function") {
+        return binStrToBytes(input.bytes());
     }
     return [];
 }
@@ -426,23 +454,31 @@ function cryptoShim() {
         }
     };
 }
-function makeForgeBuffer(bytes) {
-    const b = Array.isArray(bytes) ? bytes.slice() : toBytes(bytes);
-    let readPos = 0;
-    return {
+function makeForgeBuffer(data, enc) {
+    const b = Array.isArray(data) ? data.slice() : toBytes(data, enc || "raw");
+    const obj = {
         _bytes: b,
+        _read: 0,
+        get read() { return this._read; },
+        set read(v) { this._read = v; },
         get data() { return bytesToBinStr(this._bytes); },
-        set data(v) { this._bytes = binStrToBytes(v); readPos = 0; },
-        length: function () { return Math.max(0, this._bytes.length - readPos); },
+        set data(v) { this._bytes = binStrToBytes(v); this._read = 0; },
+        length: function () { return Math.max(0, this._bytes.length - this._read); },
+        isEmpty: function () { return this.length() <= 0; },
+        bytes: function (count) {
+            if (count == null) return bytesToBinStr(this._bytes.slice(this._read));
+            return bytesToBinStr(this._bytes.slice(this._read, this._read + count));
+        },
         getBytes: function (count) {
             if (count == null) {
-                const s = bytesToBinStr(this._bytes.slice(readPos));
-                readPos = this._bytes.length;
+                const s = bytesToBinStr(this._bytes.slice(this._read));
+                this._bytes = [];
+                this._read = 0;
                 return s;
             }
-            const end = Math.min(this._bytes.length, readPos + count);
-            const s = bytesToBinStr(this._bytes.slice(readPos, end));
-            readPos = end;
+            const end = Math.min(this._bytes.length, this._read + count);
+            const s = bytesToBinStr(this._bytes.slice(this._read, end));
+            this._read = end;
             return s;
         },
         putBytes: function (s) {
@@ -450,15 +486,47 @@ function makeForgeBuffer(bytes) {
             for (let i = 0; i < add.length; i++) this._bytes.push(add[i]);
             return this;
         },
-        toHex: function () { return bytesToHex(this._bytes.slice(readPos)); },
-        toUtf8: function () { return utf8Decode(this._bytes.slice(readPos)); },
-        toString: function () { return utf8Decode(this._bytes.slice(readPos)); }
+        putBuffer: function (buf) { return this.putBytes(buf); },
+        clear: function () { this._bytes = []; this._read = 0; return this; },
+        toHex: function () { return bytesToHex(this._bytes.slice(this._read)); },
+        toUtf8: function () { return utf8Decode(this._bytes.slice(this._read)); },
+        toString: function () { return utf8Decode(this._bytes.slice(this._read)); }
     };
+    return obj;
 }
 function forgeShim() {
+    function ByteBuf(data, enc) { return makeForgeBuffer(data, enc); }
+    function createDecipher(algo, key) {
+        const mode = String(algo || "AES-GCM").toUpperCase();
+        const keyBytes = toBytes(key);
+        let ivBytes = [];
+        let cipherBytes = [];
+        const inst = {
+            output: makeForgeBuffer([]),
+            start: function (opts) {
+                ivBytes = opts && opts.iv ? toBytes(opts.iv) : (opts && !opts.iv ? toBytes(opts) : []);
+                cipherBytes = [];
+            },
+            update: function (buf) {
+                const add = toBytes(buf);
+                for (let i = 0; i < add.length; i++) cipherBytes.push(add[i]);
+            },
+            finish: function () {
+                let plain;
+                if (mode.indexOf("GCM") >= 0) plain = aesGcmDecryptBytes(cipherBytes, keyBytes, ivBytes);
+                else if (mode.indexOf("CTR") >= 0) plain = aesCtrDecryptBytes(cipherBytes, keyBytes, ivBytes);
+                else plain = aesCbcDecryptBytes(cipherBytes, keyBytes, ivBytes);
+                inst.output = makeForgeBuffer(plain);
+                return true;
+            }
+        };
+        return inst;
+    }
     return {
         util: {
-            createBuffer: (data, enc) => makeForgeBuffer(toBytes(data, enc || "raw")),
+            ByteBuffer: ByteBuf,
+            ByteStringBuffer: ByteBuf,
+            createBuffer: (data, enc) => makeForgeBuffer(data, enc || "raw"),
             decode64: s => bytesToBinStr(b64Decode(s)),
             encode64: s => b64Encode(toBytes(s)),
             hexToBytes: s => bytesToBinStr(hexToBytes(s)),
@@ -466,38 +534,19 @@ function forgeShim() {
             decodeUtf8: s => utf8Decode(toBytes(s)),
             encodeUtf8: s => bytesToBinStr(utf8Bytes(String(s || "")))
         },
-        cipher: {
-            createDecipher: function (algo, key) {
-                const mode = String(algo || "AES-GCM").toUpperCase();
-                const keyBytes = toBytes(key);
-                let ivBytes = [];
-                let cipherBytes = [];
-                const inst = {
-                    output: makeForgeBuffer([]),
-                    start: function (opts) {
-                        ivBytes = opts && opts.iv ? toBytes(opts.iv) : [];
-                        cipherBytes = [];
-                    },
-                    update: function (buf) {
-                        const add = toBytes(buf);
-                        for (let i = 0; i < add.length; i++) cipherBytes.push(add[i]);
-                    },
-                    finish: function () {
-                        let plain;
-                        if (mode.indexOf("GCM") >= 0) plain = aesGcmDecryptBytes(cipherBytes, keyBytes, ivBytes);
-                        else if (mode.indexOf("CTR") >= 0) plain = aesCtrDecryptBytes(cipherBytes, keyBytes, ivBytes);
-                        else plain = aesCbcDecryptBytes(cipherBytes, keyBytes, ivBytes);
-                        inst.output = makeForgeBuffer(plain);
-                        return true;
-                    }
-                };
-                return inst;
+        cipher: {createDecipher: createDecipher},
+        aes: {
+            createDecryptionCipher: (key, mode) => createDecipher("AES-" + (mode || "CBC"), key),
+            startDecrypting: (key, iv, out, mode) => {
+                const d = createDecipher("AES-" + (mode || "CBC"), key);
+                d.start({iv: iv});
+                return d;
             }
         }
     };
 }
 
-/* ---------------- Cookie、重定向与前端动态加密页解包 ---------------- */
+/* ---------------- Cookie、跳转与雷池动态加密页解包 ---------------- */
 function saveCookies(host, hdrs) {
     if (!hdrs || typeof hdrs !== "object") return;
     let raw = null;
@@ -525,7 +574,7 @@ function setCookieStr(host, cookieLine) {
     return false;
 }
 function buildCookie(host, extra) {
-    const merged = Object.assign({esc_search_captcha: "1"}, cookieJar[host] || {});
+    const merged = Object.assign({}, cookieJar[host] || {});
     if (extra) {
         String(extra).split(";").forEach(pair => {
             const p = pair.trim();
@@ -562,8 +611,11 @@ function extractRedirect(html, host, curUrl) {
         || html.match(/<meta[^>]+http-equiv=["']?refresh["']?[^>]+url=([^"'\s>]+)/i);
     return m ? resolveTargetUrl(m[1], host, curUrl) : "";
 }
+function isSafeLineDynamic(html) {
+    return /var\s+raw_key\s*=\s*\[/i.test(html) && /encrypted\s*=\s*new\s+Uint8Array/i.test(html);
+}
 
-// 解包 4kcz.com 等站点的前端动态加密（forge AES-GCM / crypto.subtle / document.write / JS cookie）
+// 解包雷池 HTML 动态加密（剥离笨重内联 forge，注入极速 forgeShim + crypto.subtle + URL/DOM 垫片）
 async function tryUnwrapHtml(html, host, curUrl) {
     if (!html || /\/movie\/[^"']+?\.html/i.test(html) || /\/v_play\/[^"']+?\.html/i.test(html)) {
         return {html: html};
@@ -576,7 +628,13 @@ async function tryUnwrapHtml(html, host, curUrl) {
         if (/\bsrc\s*=/i.test(tagAttrs)) continue;
         const type = attr(tagAttrs, "type");
         if (type && !/javascript|ecmascript/i.test(type)) continue;
-        const body = sm[2].replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
+        let body = sm[2].replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
+        if (!body) continue;
+        // 剥离内联的 webpack 版 node-forge，直接走内置 forgeShim，避免 QuickJS 下报错/耗时
+        body = body.replace(
+            /!function\s*\(\w+,\w+\)\s*\{["']object["']==typeof exports[\s\S]*?\.forge=\w+\(\)\}\(window,\(function\(\)\{[\s\S]*?\}\]\)\}\)\);?/,
+            ""
+        ).trim();
         if (body) scripts.push(body);
     }
     if (!scripts.length) return {html: html};
@@ -585,30 +643,41 @@ async function tryUnwrapHtml(html, host, curUrl) {
     let redirect = "";
     let cookieUpdated = false;
     let needReload = false;
+    let lastExecErr = "";
     const pendingPromises = [];
     const loadHandlers = [];
     let timerCount = 0;
 
+    function captureHtml(v) {
+        const s = String(v == null ? "" : v);
+        if (s.length > written.length) written = s;
+    }
     function makeElem(tagHtml) {
         const inner = String(tagHtml || "").replace(/^<[^>]+>/, "").replace(/<\/[^>]+>$/, "");
         return {
-            innerHTML: inner,
+            _inner: inner,
+            get innerHTML() { return this._inner; },
+            set innerHTML(v) { this._inner = String(v || ""); if (this._inner.length > 500) captureHtml(this._inner); },
             innerText: stripTags(inner),
             textContent: stripTags(inner),
             value: attr(tagHtml, "value"),
             content: attr(tagHtml, "content"),
+            href: attr(tagHtml, "href"),
+            src: attr(tagHtml, "src"),
+            style: {},
             getAttribute: name => attr(tagHtml, name),
             setAttribute: () => {},
             appendChild: () => {},
+            replaceWith: el => { if (el && el.innerHTML && el.innerHTML.length > 500) captureHtml(el.innerHTML); },
             remove: () => {},
-            style: {}
+            addEventListener: () => {}
         };
     }
     function findById(id) {
         const esc = String(id || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const m = html.match(new RegExp("<([a-z0-9]+)[^>]+id=[\"']" + esc + "[\"'][^>]*>[\\s\\S]*?<\\/\\1>", "i"))
             || html.match(new RegExp("<[a-z0-9]+[^>]+id=[\"']" + esc + "[\"'][^>]*>", "i"));
-        return m ? makeElem(m[0]) : null;
+        return makeElem(m ? m[0] : "");
     }
 
     const locObj = {
@@ -631,17 +700,18 @@ async function tryUnwrapHtml(html, host, curUrl) {
 
     const docHead = {innerHTML: "", appendChild: () => {}};
     const docBody = {
-        _html: "",
+        _html: "", style: {},
         get innerHTML() { return this._html; },
-        set innerHTML(v) { this._html = String(v || ""); if (this._html.length > written.length) written = this._html; },
+        set innerHTML(v) { this._html = String(v || ""); captureHtml(this._html); },
         appendChild: () => {}
     };
     const docEl = {
         _html: "",
         get innerHTML() { return this._html; },
-        set innerHTML(v) { this._html = String(v || ""); if (this._html.length > written.length) written = this._html; },
+        set innerHTML(v) { this._html = String(v || ""); captureHtml(this._html); },
         get outerHTML() { return this._html; },
-        set outerHTML(v) { this._html = String(v || ""); if (this._html.length > written.length) written = this._html; }
+        set outerHTML(v) { this._html = String(v || ""); captureHtml(this._html); },
+        replaceWith: el => { if (el) captureHtml(el.outerHTML || el.innerHTML || ""); }
     };
 
     const docObj = {
@@ -656,17 +726,41 @@ async function tryUnwrapHtml(html, host, curUrl) {
         write: s => { written += String(s == null ? "" : s); },
         writeln: s => { written += String(s == null ? "" : s) + "\n"; },
         close: () => {},
+        replaceChild: el => { if (el) captureHtml(el.outerHTML || el.innerHTML || ""); },
         getElementById: findById,
         querySelector: sel => {
             const s = String(sel || "").trim();
             if (s.charAt(0) === "#") return findById(s.slice(1));
-            return null;
+            return makeElem("");
         },
         querySelectorAll: () => [],
         getElementsByTagName: () => [],
         createElement: () => makeElem(""),
         addEventListener: (ev, fn) => { if (typeof fn === "function") loadHandlers.push(fn); }
     };
+
+    // 轻量 URL / URLSearchParams 垫片
+    function FakeURLSearchParams(q) {
+        const map = {};
+        String(q || "").replace(/^\?/, "").split("&").forEach(pair => {
+            if (!pair) return;
+            const eq = pair.indexOf("=");
+            const k = decodeURIComponent(eq >= 0 ? pair.slice(0, eq) : pair);
+            const v = decodeURIComponent(eq >= 0 ? pair.slice(eq + 1) : "");
+            if (!map[k]) map[k] = [];
+            map[k].push(v);
+        });
+        this.has = k => Object.prototype.hasOwnProperty.call(map, k);
+        this.get = k => this.has(k) ? map[k][0] : null;
+        this.getAll = k => this.has(k) ? map[k].slice() : [];
+    }
+    function FakeURL(u) {
+        const s = String(u || curUrl);
+        const qi = s.indexOf("?");
+        this.href = s;
+        this.search = qi >= 0 ? s.slice(qi) : "";
+        this.searchParams = new FakeURLSearchParams(this.search);
+    }
 
     const forge = forgeShim();
     const CryptoJS = cryptoShim();
@@ -702,6 +796,7 @@ async function tryUnwrapHtml(html, host, curUrl) {
     const fakeDOMParser = function () {};
     fakeDOMParser.prototype.parseFromString = function (str) {
         const s = String(str == null ? "" : str);
+        if (s.length > 200) captureHtml(s);
         const hm = s.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
         const bm = s.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
         return {
@@ -718,12 +813,12 @@ async function tryUnwrapHtml(html, host, curUrl) {
     const atobFn = s => bytesToBinStr(b64Decode(s));
     const btoaFn = s => b64Encode(toBytes(s));
     const setTimeoutFn = fn => {
-        if (typeof fn === "function" && timerCount < 10) {
+        if (typeof fn === "function" && timerCount < 15) {
             timerCount++;
             try {
                 const r = fn();
                 if (r && typeof r.then === "function") pendingPromises.push(r);
-            } catch (e) {}
+            } catch (e) { lastExecErr = errText(e, 120); }
         }
         return timerCount;
     };
@@ -732,20 +827,22 @@ async function tryUnwrapHtml(html, host, curUrl) {
     const winObj = {
         document: docObj,
         location: locObj,
-        navigator: {userAgent: UA, language: "zh-CN", languages: ["zh-CN", "zh"]},
+        navigator: {userAgent: UA_PC, language: "zh-CN", languages: ["zh-CN", "zh"]},
         forge: forge,
         CryptoJS: CryptoJS,
         crypto: fakeCrypto,
         DOMParser: fakeDOMParser,
         TextDecoder: fakeTextDecoder,
         TextEncoder: fakeTextEncoder,
+        URL: FakeURL,
+        URLSearchParams: FakeURLSearchParams,
         atob: atobFn,
         btoa: btoaFn,
         setTimeout: setTimeoutFn,
         setInterval: noop,
         clearTimeout: noop,
         clearInterval: noop,
-        console: {log: noop, warn: noop, error: noop, info: noop},
+        console: {log: noop, warn: noop, error: noop, info: noop, debug: noop},
         addEventListener: (ev, fn) => { if (typeof fn === "function") loadHandlers.push(fn); }
     };
     winObj.window = winObj;
@@ -757,13 +854,15 @@ async function tryUnwrapHtml(html, host, curUrl) {
         const runner = new Function(
             "window", "self", "top", "parent", "document", "location", "navigator",
             "forge", "CryptoJS", "crypto", "DOMParser", "TextDecoder", "TextEncoder",
-            "atob", "btoa", "setTimeout", "setInterval", "clearTimeout", "clearInterval", "console",
+            "URL", "URLSearchParams", "atob", "btoa",
+            "setTimeout", "setInterval", "clearTimeout", "clearInterval", "console",
             code + "\n;return typeof location === 'string' ? location : '';"
         );
         const locRet = runner(
             winObj, winObj, winObj, winObj, docObj, locObj, winObj.navigator,
             forge, CryptoJS, fakeCrypto, fakeDOMParser, fakeTextDecoder, fakeTextEncoder,
-            atobFn, btoaFn, setTimeoutFn, noop, noop, noop, winObj.console
+            FakeURL, FakeURLSearchParams, atobFn, btoaFn,
+            setTimeoutFn, noop, noop, noop, winObj.console
         );
         if (locRet) {
             const u = resolveTargetUrl(locRet, host, curUrl);
@@ -775,37 +874,42 @@ async function tryUnwrapHtml(html, host, curUrl) {
         }
     };
 
-    try {
-        runCode(scripts.join(";\n"));
-    } catch (e) {
-        // 合并执行失败时逐段容错执行
-        for (let i = 0; i < scripts.length; i++) {
-            try { runCode(scripts[i]); } catch (e2) {}
+    // 优先逐段执行（避免雷池 UI 脚本里的非关键报错阻断解密脚本）
+    for (let i = 0; i < scripts.length; i++) {
+        // 跳过纯 UI 样式/多语言提示段，保留含解密/cookie/跳转的关键段
+        if (/window\.onShowContainer\s*=/.test(scripts[i]) && !/raw_key|encrypted|cookie|location/.test(scripts[i])) {
+            continue;
+        }
+        try {
+            runCode(scripts[i]);
+        } catch (e) {
+            lastExecErr = errText(e, 140);
         }
     }
 
     if (typeof winObj.onload === "function") {
-        try { winObj.onload(); } catch (e) {}
+        try { winObj.onload(); } catch (e) { lastExecErr = errText(e, 120); }
     }
     for (let i = 0; i < loadHandlers.length; i++) {
         try { loadHandlers[i](); } catch (e) {}
     }
-    // 等待 crypto.subtle 等异步 Promise 链收尾
-    for (let round = 0; round < 3 && pendingPromises.length; round++) {
-        const batch = pendingPromises.splice(0, pendingPromises.length);
-        try { await Promise.all(batch.map(p => Promise.resolve(p).catch(() => {}))); } catch (e) {}
+    for (let round = 0; round < 10; round++) {
+        if (pendingPromises.length) {
+            const batch = pendingPromises.splice(0, pendingPromises.length);
+            try { await Promise.all(batch.map(p => Promise.resolve(p).catch(() => {}))); } catch (e) {}
+        }
         await Promise.resolve();
     }
 
     if (written && written.length > 100) return {html: written};
     if (redirect) return {redirect: redirect};
     if (cookieUpdated || needReload) return {reload: true};
-    return {html: html};
+    return {html: html, err: lastExecErr};
 }
 
 const WAF_RE = /safeline|slg-title|人机验证|正在进行人机识别|访问已被拦截|Just a moment|cf-browser-verification|Attention Required/i;
 
-// 带域名/画像兜底、Cookie 持久化、跳转跟踪与动态加密页解包的页面拉取
+// 页面拉取：先解包雷池动态加密，再判 WAF，避免把动态加密正常页误判为 WAF 拦截
 async function fetchPage(path, validator) {
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS;
     const order = goodProfile >= 0
@@ -823,9 +927,13 @@ async function fetchPage(path, validator) {
                 let url = host + path;
                 let res = null;
                 let html = "";
+                let unwrapErr = "";
                 for (let hop = 0; hop < 4; hop++) {
                     const hdrs = Object.assign({}, PROFILES[pi](host));
-                    hdrs["Cookie"] = buildCookie(host, hdrs["Cookie"]);
+                    const ck = buildCookie(host, hdrs["Cookie"]);
+                    if (ck) hdrs["Cookie"] = ck;
+                    else delete hdrs["Cookie"];
+
                     res = await httpFull(url, {headers: hdrs});
                     saveCookies(host, res.headers);
 
@@ -842,9 +950,11 @@ async function fetchPage(path, validator) {
                         url = nextUrl;
                         continue;
                     }
-                    // 对 200 非直接目标页尝试前端动态解密/JS Cookie 解包
-                    if (res.code < 400 && html.length >= 50 && !WAF_RE.test(html) && (!validator || !validator(html))) {
+                    // 雷池动态加密页或非直接目标页：先尝试沙箱解包，绝不提前用 WAF_RE 拦掉
+                    const dyn = isSafeLineDynamic(html);
+                    if (res.code < 400 && html.length >= 50 && (dyn || (!WAF_RE.test(html) && (!validator || !validator(html))))) {
                         const unwrapped = await tryUnwrapHtml(html, host, url);
+                        if (unwrapped.err) unwrapErr = unwrapped.err;
                         if (unwrapped.redirect) {
                             url = unwrapped.redirect;
                             continue;
@@ -864,25 +974,27 @@ async function fetchPage(path, validator) {
                 const code = res ? res.code : 0;
                 if (code >= 400) {
                     const wafTag = WAF_RE.test(html) ? " WAF拦截" : "";
-                    throw new Error("HTTP " + code + wafTag + " " + pagePreview(html, code));
+                    throw new Error("HTTP " + code + wafTag + " " + pagePreview(html, code, path));
                 }
-                if (!html || html.length < 50) throw new Error("响应为空(code=" + code + ")");
-                if (WAF_RE.test(html)) throw new Error("WAF拦截 " + pagePreview(html, code));
+                if (!html || html.length < 50) throw new Error("响应为空 " + pagePreview(html, code, path));
+                if (isSafeLineDynamic(html)) {
+                    throw new Error("动态加密解包失败(" + (unwrapErr || "无输出") + ") " + pagePreview(html, code, path));
+                }
+                if (WAF_RE.test(html)) throw new Error("WAF拦截 " + pagePreview(html, code, path));
                 if (validator && !validator(html)) {
-                    throw new Error("页面无效 " + pagePreview(html, code));
+                    throw new Error("页面无效 " + pagePreview(html, code, path));
                 }
 
                 goodHost = host;
                 goodProfile = pi;
                 return {host: host, html: html};
             } catch (e) {
-                const em = errText(e, 320);
+                const em = errText(e, 340);
                 if (host === goodHost && pi === goodProfile) {
                     goodHost = "";
                     goodProfile = -1;
                 }
                 lastHostErr = shortHost + ": " + em;
-                // 仅在 403/WAF/空响应时换请求头画像；动态页无效或网络超时直接切下一个域名
                 if (!/403|405|468|503|WAF|为空/i.test(em)) break;
             }
         }
@@ -911,6 +1023,7 @@ function parseList(html, host) {
                       li.match(/class=["'][^"']*dytit[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|p|a)>/i);
             name = h ? stripTags(h[1]) : "";
         }
+        if (!name) name = attr(a[0], "title");
         if (!name) continue;
         seen[id] = 1;
 
@@ -956,6 +1069,34 @@ function pageResult(list, pg, more) {
 /* ---------------- 业务 ---------------- */
 const hasMovies = html => /\/movie\/[^"']+?\.html/i.test(html);
 
+function buildCategoryPaths(tid, page, tag) {
+    const pgSuf = page > 1 ? "/page/" + page : "";
+    const out = [];
+    const add = p => { if (p && out.indexOf(p) < 0) out.push(p); };
+
+    if (tag) {
+        // 实测标签页为 /movie_bt_tags/{tag}
+        add("/movie_bt_tags/" + encodeURIComponent(tag) + pgSuf);
+        add("/movie_bt/movie_bt_tags/" + encodeURIComponent(tag) +
+            (tid && tid !== "movie_bt" ? "/movie_bt_series/" + encodeURIComponent(SERIES_FALLBACK[tid] || tid) : "") +
+            pgSuf);
+        return out;
+    }
+
+    if (!tid || tid === "movie_bt") {
+        add("/movie_bt/" + (page > 1 ? "page/" + page : ""));
+        if (page === 1) add("/");
+        add("/zuixindianying" + pgSuf);
+        return out;
+    }
+
+    // 优先使用站点导航真实路径（如 /zuixindianying、/gcj、/meijutt、/hanjutv）
+    add("/" + encodeURIComponent(tid) + pgSuf);
+    const series = SERIES_FALLBACK[tid] || tid;
+    add("/movie_bt/movie_bt_series/" + encodeURIComponent(series) + pgSuf);
+    return out;
+}
+
 const logic = {
     async homeContent() {
         return {
@@ -964,7 +1105,7 @@ const logic = {
         };
     },
     async homeVideoContent() {
-        const paths = ["/movie_bt", "/"];
+        const paths = ["/", "/movie_bt/", "/zuixindianying"];
         let lastErr = null;
         for (let i = 0; i < paths.length; i++) {
             try {
@@ -979,17 +1120,7 @@ const logic = {
         const page = Math.max(1, parseInt(pg) || 1);
         const ext = parseExtend(extend);
         const tag = ext.tag || "";
-
-        let mainPath = "/movie_bt";
-        if (tag) mainPath += "/movie_bt_tags/" + encodeURIComponent(tag);
-        if (tid && tid !== "movie_bt")
-            mainPath += "/movie_bt_series/" + encodeURIComponent(tid);
-        if (page > 1) mainPath += "/page/" + page;
-
-        const paths = [mainPath];
-        if (tid && tid !== "movie_bt" && !tag) {
-            paths.push("/" + encodeURIComponent(tid) + (page > 1 ? "/page/" + page : ""));
-        }
+        const paths = buildCategoryPaths(tid, page, tag);
 
         let lastErr = null;
         for (let i = 0; i < paths.length; i++) {
@@ -997,7 +1128,7 @@ const logic = {
                 const r = await fetchPage(paths[i], hasMovies);
                 const list = parseList(r.html, r.host);
                 if (list.length) return pageResult(list, page, hasNext(r.html, page));
-                lastErr = new Error("列表为空 " + pagePreview(r.html, 200));
+                lastErr = new Error("列表为空 " + pagePreview(r.html, 200, paths[i]));
             } catch (e) { lastErr = e; }
         }
         return diagPage("分类", lastErr);
@@ -1047,7 +1178,7 @@ const logic = {
                     else if (/主演/.test(kv[1])) vod.vod_actor = kv[2];
                     else if (/语言/.test(kv[1])) vod.vod_lang = kv[2];
                     else if (/类型/.test(kv[1])) vod.type_name = kv[2];
-                    else if (/豆瓣/.test(kv[1])) vod.vod_remarks = kv[2];
+                    else if (/豆瓣/.test(kv[1])) vod.vod_remarks = "豆瓣 " + kv[2];
                     else if (/剧情|简介/.test(kv[1]) && !vod.vod_content) vod.vod_content = kv[2];
                 }
             }
@@ -1072,7 +1203,7 @@ const logic = {
                 const aRe = /<a[^>]+href=["']([^"']*\/v_play\/[^"']+?\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
                 let am;
                 while ((am = aRe.exec(gm[1])) !== null) {
-                    const epId = am[1].replace(/.*?\/v_play\//, "").replace(/\.html.*$/, "");
+                    const epId = decodeEntities(am[1]).replace(/.*?\/v_play\//, "").replace(/\.html.*$/, "");
                     const epName = stripTags(am[2]) || ("第" + (eps.length + 1) + "集");
                     eps.push(epName.replace(/[$#]/g, " ") + "$" + epId);
                 }
@@ -1085,7 +1216,7 @@ const logic = {
                 const aRe = /<a[^>]+href=["']([^"']*\/v_play\/[^"']+?\.html)["'][^>]*>([\s\S]*?)<\/a>/gi;
                 let am;
                 while ((am = aRe.exec(html)) !== null) {
-                    const epId = am[1].replace(/.*?\/v_play\//, "").replace(/\.html.*$/, "");
+                    const epId = decodeEntities(am[1]).replace(/.*?\/v_play\//, "").replace(/\.html.*$/, "");
                     if (!epId || seenEp[epId]) continue;
                     seenEp[epId] = 1;
                     const epName = stripTags(am[2]) || ("第" + (fallbackEps.length + 1) + "集");
@@ -1113,10 +1244,11 @@ const logic = {
     async searchContent(wd, quick, pg) {
         const page = Math.max(1, parseInt(pg) || 1);
         const kw = encodeURIComponent(String(wd || "").trim());
+        // 实测搜索表单为 /nimasile?q=...，再兜底 WordPress /?s= 与 /xssearch
         const paths = [
+            "/nimasile?q=" + kw + (page > 1 ? "&page=" + page : ""),
             (page > 1 ? "/page/" + page : "/") + "?s=" + kw,
-            "/xssearch?q=" + kw + (page > 1 ? "&page=" + page : ""),
-            "/nimasile/?q=" + kw + (page > 1 ? "&page=" + page : "")
+            "/xssearch?q=" + kw + (page > 1 ? "&page=" + page : "")
         ];
         let lastErr = null;
         for (let i = 0; i < paths.length; i++) {
@@ -1133,47 +1265,68 @@ const logic = {
     async playerContent(flag, id) {
         const epId = String(id || "");
         if (/^https?:\/\//.test(epId) && /\.(m3u8|mp4)(\?|$)/i.test(epId))
-            return {parse: 0, url: epId, header: {"User-Agent": UA}};
+            return {parse: 0, url: epId, header: {"User-Agent": UA_PC}};
 
-        const r = await fetchPage("/v_play/" + encodeURIComponent(epId) + ".html");
+        // 保留 Base64 结尾的 ==，避免 encodeURIComponent 编成 %3D%3D 导致 404
+        const safeEp = /^[A-Za-z0-9_=+-]+$/.test(epId) ? epId : encodeURIComponent(epId);
+        const playPath = "/v_play/" + safeEp + ".html";
+        const r = await fetchPage(playPath);
         const html = r.html;
-        const playPage = r.host + "/v_play/" + encodeURIComponent(epId) + ".html";
+        const playPage = r.host + playPath;
 
-        // 1. 遍历所有 iframe
+        // 1. 优先提取 class="viframe" 播放器 iframe，并还原 &amp;
+        const iframeUrls = [];
+        const addIframe = raw => {
+            const u = absUrl(raw, r.host);
+            if (u && !/^about:/i.test(u) && iframeUrls.indexOf(u) < 0) iframeUrls.push(u);
+        };
+        const vIfm = html.match(/<iframe[^>]+class=["'][^"']*viframe[^"']*["'][^>]*>/i);
+        if (vIfm) addIframe(attr(vIfm[0], "src"));
         const iframeRe = /<iframe[^>]+src=["']([^"']+)["']/gi;
         let ifm;
-        while ((ifm = iframeRe.exec(html)) !== null) {
-            const src = absUrl(ifm[1], r.host);
-            if (!src || /^about:/i.test(src)) continue;
+        while ((ifm = iframeRe.exec(html)) !== null) addIframe(ifm[1]);
+
+        for (let idx = 0; idx < iframeUrls.length; idx++) {
+            const src = iframeUrls[idx];
             try {
-                const ih = await http(src, {
-                    headers: {"User-Agent": UA, "Referer": playPage, "Cookie": buildCookie(r.host)}
-                });
+                const ck = buildCookie(r.host);
+                const hdrs = {"User-Agent": UA_PC, "Referer": playPage};
+                if (ck) hdrs["Cookie"] = ck;
+                const ih = await http(src, {headers: hdrs});
+                // 形态1：var url 反转 hex 或直链
                 const um = ih.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
                 if (um) {
-                    if (/^https?:\/\//i.test(um[1])) {
-                        return {parse: 0, url: um[1], header: {"User-Agent": UA, "Referer": src}};
+                    const u = um[1].replace(/\\\//g, "/");
+                    if (/^https?:\/\//i.test(u)) {
+                        return {parse: 0, url: u, header: {"User-Agent": UA_PC, "Referer": src}};
                     }
-                    if (/^[0-9a-fA-F]{16,}$/.test(um[1])) {
-                        const code = um[1].split("").reverse().join("");
+                    if (/^[0-9a-fA-F]{16,}$/.test(u)) {
+                        const code = u.split("").reverse().join("");
                         let temp = "";
                         for (let i = 0; i + 1 < code.length; i += 2)
                             temp += String.fromCharCode(parseInt(code.substr(i, 2), 16));
                         const mid = Math.floor((temp.length - 7) / 2);
                         const url = temp.substring(0, mid) + temp.substring(mid + 7);
-                        if (/^https?:\/\//i.test(url))
-                            return {parse: 0, url: url, header: {"User-Agent": UA, "Referer": src}};
+                        if (/^https?:\/\//.test(url))
+                            return {parse: 0, url: url, header: {"User-Agent": UA_PC, "Referer": src}};
                     }
                 }
+                // 形态2：var player / rand AES 解密 JSON
                 const pm = ih.match(/var\s+player\s*=\s*["']([^"']+)["']/);
                 const rm = ih.match(/var\s+rand\s*=\s*["']([^"']+)["']/);
                 if (pm && rm) {
                     const content = JSON.parse(aesCbcDecryptB64(pm[1], "VFBTzdujpR9FWBhe", rm[1]));
                     if (content && content.url)
-                        return {parse: 0, url: content.url, header: {"User-Agent": UA, "Referer": src}};
+                        return {parse: 0, url: content.url, header: {"User-Agent": UA_PC, "Referer": src}};
                 }
-                const direct = ih.match(/url\s*[:=]\s*['"](https?:[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
-                if (direct) return {parse: 0, url: direct[1], header: {"User-Agent": UA, "Referer": src}};
+                const direct = ih.match(/["']?url["']?\s*[:=]\s*['"](https?:\\?\/\\?\/[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
+                if (direct) {
+                    return {
+                        parse: 0,
+                        url: direct[1].replace(/\\\//g, "/"),
+                        header: {"User-Agent": UA_PC, "Referer": src}
+                    };
+                }
             } catch (e) {}
         }
 
@@ -1189,17 +1342,26 @@ const logic = {
                 runner(fakeWin, fakeWin, shim, shim, s => { captured = String(s); return captured; });
                 const um = captured.match(/["']?url["']?\s*[:=]\s*['"]([^'"]+)['"]/i);
                 if (um && /^https?:\/\//i.test(um[1])) {
-                    return {parse: 0, url: um[1], header: {"User-Agent": UA, "Referer": playPage}};
+                    return {parse: 0, url: um[1], header: {"User-Agent": UA_PC, "Referer": playPage}};
                 }
             } catch (e) {}
         }
 
         // 3. 页面直出 m3u8/mp4
-        const direct = html.match(/['"](https?:[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
-        if (direct) return {parse: 0, url: direct[1], header: {"User-Agent": UA, "Referer": playPage}};
+        const direct = html.match(/['"](https?:\\?\/\\?\/[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
+        if (direct) {
+            return {
+                parse: 0,
+                url: direct[1].replace(/\\\//g, "/"),
+                header: {"User-Agent": UA_PC, "Referer": playPage}
+            };
+        }
 
-        // 4. 兜底交给壳 WebView 嗅探
-        return {parse: 1, jx: 0, url: playPage, header: {"User-Agent": UA, "Referer": r.host + "/"}};
+        // 4. 兜底交给壳内置 WebView 嗅探（优先直接嗅探 viframe 地址）
+        if (iframeUrls.length) {
+            return {parse: 1, jx: 0, url: iframeUrls[0], header: {"User-Agent": UA_PC, "Referer": playPage}};
+        }
+        return {parse: 1, jx: 0, url: playPage, header: {"User-Agent": UA_PC, "Referer": r.host + "/"}};
     }
 };
 
