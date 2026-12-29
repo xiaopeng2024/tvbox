@@ -568,6 +568,16 @@ function safeUnencode(s) {
 function encodeOnce(s) {
     return encodeURIComponent(safeUnencode(s));
 }
+// 真机浏览器成功日志（2026-12-29）：v1 请求 url=ftn-<digits>、ref 只传详情路径、
+// https 播放域名。详情页 data-vid / playInfo.vid 却是 lftn-<digits>|<token> 形态
+// （真机截图 Slftn/Mlftn 的 S/M 是源内 mode 前缀，vid 本体 lftn-...|token），
+// 站点 play.js 拼 v1 前只取 ftn-<digits>。旧版把整串 lftn-|token 当 vid 拼进
+// v1/player.php，服务端对不上 -> 多集直解/嗅探全失败（单集走详情页嗅探不拼 vid 故正常）。
+function normalizeVid(v) {
+    const raw = safeUnencode(String(v || "").trim());
+    const m = /^l?(ftn-\d+)(?:\||$)/i.exec(raw);
+    return m ? m[1] : raw;
+}
 function detectPlayerHost(html, host) {
     const m = /https?:\/\/player\.[a-z0-9.-]+/i.exec(html || "");
     if (m) return m[0];
@@ -593,12 +603,13 @@ function cleanDescription(html) {
 }
 
 function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
+    vid = normalizeVid(vid);
     const eps = [];
     const seen = {};
     const cleanPkey = safeUnencode(pkey || "");
 
     function addEp(epName, epVid, epPkey, isSingle) {
-        const v = String(epVid || "").trim();
+        const v = normalizeVid(epVid);
         if (!v || seen[v]) return;
         seen[v] = 1;
         const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
@@ -1345,7 +1356,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     // 1) v1 页：取 device + 浏览器完整性检查 JS
     const v1Url = playHost + "/v1/?url=" + encodeOnce(vid) +
         "&pkey=" + encodeOnce(pkey) +
-        "&ref=" + encodeURIComponent(detailUrl);
+        "&ref=" + refPath;
     let r1;
     try {
         r1 = await fetchPlayFollow(v1Url, docHeaders, playHost);
@@ -1392,7 +1403,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     // 4) jsapi 必须用资源式请求头，文档导航头会被播放域名 WAF 403（插件实测）
     const jsapiUrl = jsapi + (jsapi.indexOf("?") >= 0 ? "&" : "?") +
         "ckey=" + keys.ckey.toUpperCase() +
-        "&ref=" + encodeURIComponent(vkey.ref || detailUrl) +
+        "&ref=" + encodeOnce(vkey.ref || refPath) +
         "&ip=" + encodeURIComponent(vkey.ip || "") +
         "&time=" + encodeURIComponent(vkey.time || "");
     const r3 = await fetchPlayFollow(jsapiUrl, {
@@ -1431,9 +1442,11 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     };
 }
 async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
-    // 插件 PLAY_URL 为 http://player.<域名>；先试 http，v1 阶段失败再试原 playerHost
-    const httpHost = playerHost.replace(/^https:\/\//i, "http://");
-    const attempts = httpHost !== playerHost ? [httpHost, playerHost] : [playerHost];
+    // 真机浏览器成功日志走 https 播放域名，先试 https，v1 阶段失败再试 http
+    // （维护插件 PLAY_URL 为 http，保留作兜底）
+    const httpsHost = playerHost.replace(/^http:\/\//i, "https://");
+    const httpHost = httpsHost.replace(/^https:\/\//i, "http://");
+    const attempts = [httpsHost, httpHost];
     let lastErr = null;
     for (let i = 0; i < attempts.length; i++) {
         try {
@@ -1486,10 +1499,10 @@ function buildPhpUrlFromV1(v1Html, playerHost, vid) {
 
 async function prepareProxiedPlayer(vid, pkey, refPath, host, playerHost) {
     const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_VIA;
-    // ref 对齐维护插件：传完整详情页 URL（旧版只传路径，vkey 派生/校验对不上）
+    // ref 对齐真机浏览器成功日志：只传详情路径（完整 URL 是旧误判）
     const playerV1Url = playerHost + "/v1/?url=" + encodeOnce(vid) +
         "&pkey=" + encodeOnce(pkey) +
-        "&ref=" + encodeURIComponent(host + refPath);
+        "&ref=" + refPath;
 
     const ck1 = cookieHeader(playerHost);
     const r1 = await httpFull(playerV1Url, {
@@ -1702,7 +1715,7 @@ const logic = {
     async playerContent(flag, id, flags) {
         const parts = String(id || "").split("|");
         const mode = parts[0] || "S";
-        const vid = safeUnencode(parts[1] || "");
+        const vid = normalizeVid(parts[1] || "");
         const pkey = safeUnencode(parts[2] || "");
         const detail = parts[3] || "";
         const host = parts[4] || goodHost || HOSTS[0];
@@ -1756,7 +1769,7 @@ const logic = {
             }
         } catch (e) {}
 
-        // 兜底：该集自己的 v1 播放页嗅探（ref 传完整详情 URL，对齐维护插件）。
+        // 兜底：该集自己的 v1 播放页嗅探（ref 只传详情路径，对齐浏览器日志）。
         // 不能回详情页：多集详情页初始不加载任何一集（等点 multilink 按钮），
         // 嗅探详情页必然找不到视频，这正是旧版多集播不了的表现。
         return {
@@ -1764,7 +1777,7 @@ const logic = {
             jx: 0,
             url: playerHost + "/v1/?url=" + encodeOnce(vid) +
                 "&pkey=" + encodeOnce(pkey) +
-                "&ref=" + encodeURIComponent(host + refPath),
+                "&ref=" + refPath,
             header: {"User-Agent": UA_VIA, "Referer": host + refPath}
         };
     },
