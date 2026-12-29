@@ -1,4 +1,4 @@
-// 低端影视 ddys.io TVBox JS 源 v1
+// 低端影视 ddys.io TVBox JS 源 v2 (2026-12-30 真机加载慢/无数据优化)
 // 大类 电影/剧集/综艺/动漫, 排序/分类/地区/年份筛选嵌套(站点单维路径, 组合时按 分类>地区>年份>排序 取一)
 // 主域 ddys.io 对本出口 Cloudflare 403, 备用镜像 dduanys.lol/.homes/.beauty 实测 200 自动切换, ddys.io 放最后
 // 播放: 详情页 switchSource 内嵌直链 m3u8(ep$ url#...), 多播放源全放, parse:0 + Referer
@@ -6,10 +6,14 @@
 // 规矩: 静态零请求home / pagecount=999 / 失败诊断项 / search≤5s quick回空 / player≤10s
 import {dual, httpFull} from "../lib/dual.js";
 
-const HOSTS = ["https://dduanys.lol", "https://dduanys.homes", "https://dduanys.beauty", "https://ddys.io"];
+// 实测镜像速度 beauty .85s < homes .98s < lol 1.24s, 最快优先; ddys.io CF403 放最后短超时
+const HOSTS = ["https://dduanys.beauty", "https://dduanys.homes", "https://dduanys.lol", "https://ddys.io"];
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"};
+const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Connection": "keep-alive"};
 let goodHost = HOSTS[0];
+const badUntil = {}; // host -> 冷却到期时间, 失败镜像 60s 内跳过(全坏时才重试)
+const pageCache = {}; // path -> {t, html, host} 列表页缓存 2 分钟, 主页/分类/搜索复用秒开
+let lastAttempts = "";
 const CLASSES = [
     {type_id: "movie", type_name: "电影"},
     {type_id: "series", type_name: "剧集"},
@@ -27,8 +31,9 @@ function decode(s) {
 function stripTags(s) { return decode(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim(); }
 function errText(e) { return String((e && e.message) || e || "未知错误").slice(0, 300); }
 function diagItem(stage, e) {
-    return {vod_id: "ddys-diag", vod_name: "⚠ 低端影视请求失败（截图发我）", vod_pic: "",
-        vod_remarks: stage + ": " + errText(e)};
+    return {vod_id: "ddys-diag",
+        vod_name: "⚠ 低端影视" + stage + "失败 " + errText(e).slice(0, 60) + "（截图发我）",
+        vod_pic: "", vod_remarks: stage + ": " + errText(e) + (lastAttempts ? " | " + lastAttempts : "")};
 }
 function diagPage(pg, stage, e) {
     return {page: pg, pagecount: 1, limit: 24, total: 1, list: [diagItem(stage, e)]};
@@ -43,26 +48,48 @@ function pageResult(list, pg) {
     const full = list.length >= 24;
     return {page: pg, pagecount: full ? 999 : pg, limit: 24, total: full ? 999 * 24 : (pg - 1) * 24 + list.length, list: list};
 }
-async function fetchPage(path, budgetMs) {
-    const deadline = Date.now() + (budgetMs || 8000);
-    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+async function fetchPage(path, budgetMs, useCache) {
+    if (useCache) {
+        const c = pageCache[path];
+        if (c && Date.now() - c.t < 120000) { lastAttempts = "cache " + c.host; return c; }
+    }
+    const deadline = Date.now() + (budgetMs || 7000);
+    const now = Date.now();
+    let hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const fresh = hosts.filter(function (h) { return !(badUntil[h] > now); });
+    if (fresh.length) hosts = fresh;
+    const attempts = [];
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
-        if (remain < 700) break;
+        if (remain < 600) break;
+        // 单镜像限时: 好镜像 3.2s, 其余 2.6s, ddys.io(CF) 1.6s; 不让一个慢镜像吃满预算
+        let cap = hosts[i] === goodHost ? 2800 : 2200;
+        if (hosts[i].indexOf("ddys.io") >= 0) cap = 1600;
+        const t0 = Date.now();
         try {
             const r = await httpFull(hosts[i] + path, {
-                headers: DOC_HEADERS,
-                timeout: Math.max(700, Math.min(remain, Math.ceil(remain / (hosts.length - i)) + 800))
+                headers: DOC_HEADERS, timeout: Math.max(600, Math.min(remain, cap))
             });
-            if (r.code >= 400) throw new Error("HTTP " + r.code + " " + hosts[i]);
+            const ms = Date.now() - t0;
+            attempts.push(hosts[i].replace("https://", "") + " " + r.code + "/" + ms + "ms");
+            if (r.code >= 400) throw new Error("HTTP " + r.code + " " + hosts[i] + " " + ms + "ms");
             if (!r.content || r.content.length < 500) throw new Error("空响应 len=" + (r.content || "").length + " " + hosts[i]);
             if (r.content.indexOf("movie-card") < 0 && r.content.indexOf("switchSource") < 0 && path.indexOf("/search") !== 0)
                 throw new Error("无内容标记 " + hosts[i]);
             goodHost = hosts[i];
-            return {html: r.content, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+            delete badUntil[hosts[i]];
+            lastAttempts = attempts.join(" > ");
+            const out = {html: r.content, host: hosts[i], t: Date.now()};
+            if (useCache) pageCache[path] = out;
+            return out;
+        } catch (e) {
+            if (attempts.length === i) attempts.push(hosts[i].replace("https://", "") + " ERR/" + (Date.now() - t0) + "ms");
+            badUntil[hosts[i]] = Date.now() + 60000;
+            lastErr = e;
+        }
     }
+    lastAttempts = attempts.join(" > ");
     throw lastErr || new Error("请求失败");
 }
 function parseCards(html) {
@@ -84,7 +111,7 @@ function parseCards(html) {
         let remarks = meta ? decode(meta[1]) : "";
         if (score) remarks += (remarks ? " · " : "") + "★" + score[1];
         if (online) remarks += (remarks ? " · " : "") + "在线" + online[1];
-        list.push({vod_id: id, vod_name: name, vod_pic: img ? img[1] : "", vod_remarks: remarks});
+        list.push({vod_id: id, vod_name: name, vod_pic: img ? picDirect(img[1]) : "", vod_remarks: remarks});
     }
     return list;
 }
@@ -117,7 +144,7 @@ function parseDetail(html, vid) {
     }
     if (!lines.length) throw new Error("详情无在线播放源(可能只有网盘)");
     return {
-        vod_id: vid, vod_name: name, vod_pic: cover ? cover[1] : "",
+        vod_id: vid, vod_name: name, vod_pic: cover ? picDirect(cover[1]) : "",
         vod_year: meta ? meta[1] : "", vod_area: meta ? meta[2].trim() : "",
         vod_class: meta ? meta[3].trim() : "",
         vod_director: director ? director[1].trim() : "",
@@ -128,12 +155,18 @@ function parseDetail(html, vid) {
         vod_play_url: lines.map(function (l) { return l.url; }).join("$$$")
     };
 }
+// 封面直链(实测 img.dduanys.beauty 最快 .64s, 代理预取反而抢带宽更慢, 不走代理);
+// 统一改写到最快封面域名, Glide 并行加载+磁盘缓存
+function picDirect(u) {
+    return u ? u.replace(/^https:\/\/img\.[^/]+/, "https://img.dduanys.beauty") : "";
+}
 const logic = {
     async homeContent() { return {class: CLASSES, filters: FILTERS}; },
     async homeVideoContent() {
         try {
-            const r = await fetchPage("/movie", 6000);
-            return {list: parseCards(r.html)};
+            const r = await fetchPage("/movie", 3500, true);
+            const list = parseCards(r.html);
+            return {list: list};
         } catch (e) { return {list: [diagItem("主页", e)]}; }
     },
     async categoryContent(tid, pg, filter, extend) {
@@ -148,7 +181,7 @@ const logic = {
         else path = "/" + type;
         if (page > 1) path += "/page/" + page;
         try {
-            const r = await fetchPage(path, 8000);
+            const r = await fetchPage(path, 6000, true);
             const list = parseCards(r.html);
             if (!list.length && page === 1) throw new Error("分类空列表 " + path);
             return pageResult(list, page);
@@ -159,11 +192,11 @@ const logic = {
         try {
             if (vid === "ddys-diag") throw new Error("诊断条目: 上一页请求失败, 见备注");
             if (!/^(movie|series|variety|anime)\/[a-z0-9][a-z0-9\-]*$/.test(vid)) throw new Error("详情id非法: " + vid);
-            const r = await fetchPage("/" + vid, 8000);
+            const r = await fetchPage("/" + vid, 6000);
             return {list: [parseDetail(r.html, vid)]};
         } catch (e) {
             const d = diagItem("详情", e);
-            d.vod_content = d.vod_remarks;
+            d.vod_content = d.vod_remarks + (lastAttempts ? " | 尝试: " + lastAttempts : "");
             d.vod_play_from = "诊断";
             d.vod_play_url = "失败$ddys-diag";
             return {list: [d]};
@@ -175,7 +208,7 @@ const logic = {
         if (!keyword || page > 1) return emptyPage(page);
         const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
         try {
-            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 4500);
+            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 3500, true);
             const list = parseCards(r.html);
             return {page: 1, pagecount: 1, limit: 24, total: list.length, list: list};
         } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
@@ -189,7 +222,7 @@ const logic = {
             // 线路1常已失效(403/404): 先探活快速失败提示切备用, 探活超时/其它状态不拦截
             if (/\.m3u8(\?|$)/i.test(url)) {
                 try {
-                    const r = await httpFull(url, {headers: header, timeout: 3500});
+                    const r = await httpFull(url, {headers: header, timeout: 2500});
                     if (r.code === 403 || r.code === 404 || r.code === 410)
                         throw new Error("该播放源已失效 HTTP " + r.code);
                 } catch (e) {
