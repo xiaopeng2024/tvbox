@@ -14,9 +14,9 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 配置只带 `sites`，不带 spider/lives/parses/wallpaper/doh 等字段。
 
-## 源列表（6 个，更新于 2026-12-30）
+## 源列表（7 个，更新于 2026-12-30）
 
-加载顺序：番茄酱影视第一，奈菲影视第二，4K影视第三，NO视频第四，厂长资源第五，苹果影视第六（新源默认优先显示）。
+加载顺序：爱追剧影视第一，番茄酱影视第二，奈菲影视第三，4K影视第四，NO视频第五，厂长资源第六，苹果影视第七（新源默认优先显示）。
 
 切源/搜索预算（2026-12-29）：四源 searchContent 总预算 5 秒封顶，quickSearch（切源）失败回空列表让面板打开（厂长三条搜索路径共享 deadline、NO视频 CF 镜像轮换封顶、苹果双域名 deadline），普通搜索失败仍回诊断。
 
@@ -24,6 +24,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
+| 爱追剧影视 | `js/azj66.js` | azj66.com，CatVod JS 源（MacCMS）；大类 电影/电视剧/综艺/动漫片/短剧 + 类型/剧情/地区/语言/年份/排序筛选嵌套（短剧仅类型+排序，对齐站点）；home 静态零请求；搜索 `/vodsearch/{wd}----------{page}---.html`；详情多线路（线路2置顶，线路1/线路3备用）；播放页 player_aaaa 直链 m3u8，Referer 按站点解析域名；playerContent 9.5s预算。2026-12-30 新增：双壳 harness 真实站点实测电影第1/2页各72条不同、组合筛选（动作片+大陆+2025+人气）、短剧子类、搜索「渡君」2条、详情3线各6集、线路2播放 m3u8 200 分片206、封面200；线路1/线路3直链在此出口 403/404（疑 CDN 出口拦截）未验起播，待真机验证。 |
 | 番茄酱影视 | `js/fanqe.js` | fanqe.cc，CatVod JS 源（MacCMS）；大类 电影/电视剧/综艺/动漫/体育 + 子类/地区(电影)/年份/排序筛选嵌套；home 静态零请求；搜索 `/index.php/vod/search/wd/`；详情多线路（超清2置顶，番茄/番茄三/超清1备用，4K为APP专线不放）；播放页 player_aaaa 按线路换票：超清2 na:票走 /noad/parse.php、番茄系走 /noad/kky_play.php+X-Kky-Token、超清1直链（票绑IP，同机直连）；playerContent 9.5s预算。2026-12-30 新增：双壳 harness 真实站点实测电影第1/2页各40条不同、组合筛选、体育足球、搜索、详情4线8集、超清2/番茄/番茄三播放 m3u8 200 分片206、封面200；超清1直链域名在此出口连不上未验分片，待真机验证。 |
 | 奈菲影视 | `js/nfyingshi.js` | nfyingshi.com，CatVod JS 源；分类 电影/电视剧/动漫/综艺 + 类型/地区/年份/标签(4K)/排序筛选嵌套（站点 /filter 参数）；home 静态零请求；搜索 `/search?q=`；详情选集按站点线路+备用线；播放纯 JS wasm 解释器执行 nbmovie_wasm build_play_url 签名调 /video/play，游客 480P 可播（720/1080 需登录/VIP，接口占位 url=1 已过滤）。2026-12-30 新增：真实站点实测分类第1/2页各24条不同、筛选、搜索、详情8集、播放 m3u8 200 分片206、封面200，待真机验证。 |
 | 4K影视 | `js/4kvm.js` | 4kvm.tv，CatVod JS 源；分类 电影/电视剧/动漫 + 类型/地区/年份/标签(4K/院线/TC)/排序筛选嵌套（站点 /filter 参数，组合筛选实测）；home 静态零请求；搜索 `/search?q=` 分页；详情选集按站点线路（lineName）+备用线，VIP 片卡片标 VIP；播放纯 JS wasm 解释器执行站点 nbmovie_wasm 的 build_play_url 签名（userlink+nb-st 假 DOM，wasm 运行时拉取缓存）调 /video/play 取 m3u8 直链，游客 1080 可播、VIP 片接口 401 快速失败提示。2026-12-29 新增：双壳 harness（旧壳同步 req buffer base64/新壳 http）真实站点实测分类第1/2页不同、筛选组合、搜索「美顺」、详情 6 集、E01/E02 播放 m3u8 分片 206、电影样本游客可播 6/8（2 部 VIP 401），待真机验证。 |
