@@ -1,4 +1,5 @@
-// 低端影视 ddys.io TVBox JS 源 v4 (2026-12-30 用户网页 ddys.io 秒开, 镜像真机卡几分钟)
+// 低端影视 ddys.io TVBox JS 源 v5 紧急防卡: homeVod零请求秒回, raceHosts JS硬截止(壳timeout不认也不挂), ddys独占2.5s后镜像竞速, 分类总封顶6s
+// v4 (2026-12-30 用户网页 ddys.io 秒开, 镜像真机卡几分钟)
 // v4: ddys.io 第一优先独占先发(浏览器头 UA/Referer/Accept-Language), 镜像只作延迟后备,
 //     不再竞速抢带宽; 胜出 host 记住后续直走; 封面改 img.ddys.io(实测同图200);
 //     本出口 ddys.io CF403 无法实测主域, 镜像后备链实测兜底
@@ -108,51 +109,57 @@ function validPage(r, path) {
 }
 // 一波竞速: hosts[0] 立即发, hosts[1] 对冲 700ms 后发(无 setTimeout 则同时发),
 // 首个有效响应胜出; 全部失败才 reject。慢/挂镜像不再串行堵住加载。
-function raceHosts(hosts, path, timeoutMs, attempts) {
+function raceHosts(hosts, path, timeoutMs, attempts, hedgeMs) {
+    // JS 硬截止: 壳可能不认 timeout 选项, 请求挂住时靠 setTimeout 强制结算,
+    // 绝不让分类/主页等几分钟。对冲启动全部 host(间隔 600ms), 首个有效胜出。
     return new Promise(function (resolve, reject) {
-        let settled = false, started = 0, failed = 0, lastErr = null, timer = null;
-        function maybeDone() {
-            if (!settled && failed >= hosts.length) { settled = true; reject(lastErr || new Error("请求失败")); }
+        let settled = false, failed = 0, lastErr = null;
+        const timers = [];
+        function finish(fn, v) {
+            if (settled) return; settled = true;
+            timers.forEach(function (t) { try { clearTimeout(t); } catch (e) {} });
+            fn(v);
         }
-        function start(i) {
-            if (settled || i >= hosts.length || started > i) return;
-            started = i + 1;
-            const host = hosts[i], t0 = Date.now();
-            const p = asyncHttp(host + path, {headers: Object.assign({}, DOC_HEADERS, {Referer: host + "/"}), timeout: timeoutMs});
-            if (!p) { // 无异步通道: 记失败, 外层串行兜底
-                attempts.push(host.replace("https://", "") + " 无异步");
-                failed++; lastErr = new Error("无异步http"); maybeDone(); return;
-            }
-            p.then(function (r) {
-                const ms = Date.now() - t0;
-                const bad = validPage(r, path);
-                attempts.push(host.replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
-                if (bad) {
+        if (typeof setTimeout === "function") {
+            timers.push(setTimeout(function () {
+                attempts.push("硬截止" + timeoutMs + "ms");
+                finish(reject, lastErr || new Error("超时" + timeoutMs + "ms"));
+            }, timeoutMs));
+        }
+        hosts.forEach(function (host, i) {
+            const launch = function () {
+                if (settled) return;
+                const t0 = Date.now();
+                const p = asyncHttp(host + path, {headers: Object.assign({}, DOC_HEADERS, {Referer: host + "/"}), timeout: timeoutMs});
+                if (!p) {
+                    attempts.push(host.replace("https://", "") + " 无异步");
+                    failed++; lastErr = new Error("无异步http");
+                    if (failed >= hosts.length) finish(reject, lastErr);
+                    return;
+                }
+                p.then(function (r) {
+                    const ms = Date.now() - t0;
+                    const bad = validPage(r, path);
+                    attempts.push(host.replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
+                    if (bad) {
+                        noteHost(host, ms, false); failed++;
+                        lastErr = new Error(bad + " " + host);
+                        if (failed >= hosts.length) finish(reject, lastErr);
+                        return;
+                    }
+                    noteHost(host, ms, true);
+                    finish(resolve, {html: r.content, host: host, t: Date.now(), ms: ms});
+                }, function (e) {
+                    const ms = Date.now() - t0;
+                    attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
                     noteHost(host, ms, false); failed++;
-                    lastErr = new Error(bad + " " + host);
-                    if (timer) { clearTimeout(timer); timer = null; }
-                    start(i + 1); maybeDone(); return;
-                }
-                noteHost(host, ms, true);
-                if (!settled) {
-                    settled = true;
-                    if (timer) clearTimeout(timer);
-                    resolve({html: r.content, host: host, t: Date.now(), ms: ms});
-                }
-            }, function (e) {
-                const ms = Date.now() - t0;
-                attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
-                noteHost(host, ms, false); failed++;
-                lastErr = e;
-                if (timer) { clearTimeout(timer); timer = null; }
-                start(i + 1); maybeDone();
-            });
-        }
-        start(0);
-        if (hosts.length > 1) {
-            if (typeof setTimeout === "function") timer = setTimeout(function () { start(1); }, 700);
-            else start(1);
-        }
+                    lastErr = e;
+                    if (failed >= hosts.length) finish(reject, lastErr);
+                });
+            };
+            if (i === 0 || typeof setTimeout !== "function") launch();
+            else timers.push(setTimeout(launch, i * (hedgeMs || 600)));
+        });
     });
 }
 async function fetchPage(path, budgetMs, useCache) {
@@ -163,23 +170,18 @@ async function fetchPage(path, budgetMs, useCache) {
     const deadline = Date.now() + (budgetMs || 6000);
     const hosts = rankedHosts();
     const attempts = [];
-    const waves = [hosts.slice(0, 1), hosts.slice(1)]; // 第一host独占先发, 镜像延迟后备不抢带宽
     let lastErr = null, asyncOk = true;
-    for (let w = 0; w < waves.length; w++) {
-        if (!waves[w].length) continue;
-        const remain = deadline - Date.now();
-        if (remain < 700) break;
-        try {
-            const out = await raceHosts(waves[w], path,
-                w === 0 ? Math.max(800, Math.min(3000, remain - 1000)) : Math.max(700, remain), attempts);
-            goodHost = out.host;
-            lastAttempts = attempts.join(" > ") + " 胜出" + out.host.replace("https://", "") + "/" + out.ms + "ms";
-            if (useCache) pageCache[path] = out;
-            return out;
-        } catch (e) {
-            lastErr = e;
-            if (/无异步http/.test(errText(e))) { asyncOk = false; break; }
-        }
+    // ddys.io 独占先发 1.5s(网页秒开, 正常不触发镜像), 没回来才对冲镜像竞速;
+    // 总硬截止 budgetMs, 壳不认 timeout 也绝不挂几分钟。
+    try {
+        const out = await raceHosts(hosts, path, Math.max(800, deadline - Date.now()), attempts, 1500);
+        goodHost = out.host;
+        lastAttempts = attempts.join(" > ") + " 胜出" + out.host.replace("https://", "") + "/" + out.ms + "ms";
+        if (useCache) pageCache[path] = out;
+        return out;
+    } catch (e) {
+        lastErr = e;
+        if (/无异步http/.test(errText(e))) asyncOk = false;
     }
     if (!asyncOk) { // 串行兜底(无异步 http 的壳): 单镜像短超时 1.8s
         for (let i = 0; i < hosts.length; i++) {
@@ -188,7 +190,7 @@ async function fetchPage(path, budgetMs, useCache) {
             const t0 = Date.now();
             try {
                 const r = await httpFull(hosts[i] + path,
-                    {headers: Object.assign({}, DOC_HEADERS, {Referer: hosts[i] + "/"}), timeout: Math.max(600, Math.min(remain, 2500))});
+                    {headers: Object.assign({}, DOC_HEADERS, {Referer: hosts[i] + "/"}), timeout: Math.max(600, Math.min(remain, 1800))});
                 const ms = Date.now() - t0;
                 const bad = validPage(r, path);
                 attempts.push(hosts[i].replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
@@ -290,7 +292,9 @@ function probeUrl(url, timeoutMs) {
     const p = asyncHttp(url, {headers: {"User-Agent": UA, "Referer": goodHost + "/"}, timeout: timeoutMs || 3000});
     if (!p) return Promise.resolve(null); // 无异步通道: 不探活, 直接播
     const t0 = Date.now();
-    return p.then(function (r) {
+    const capped = (typeof setTimeout === "function") ? Promise.race([p,
+        new Promise(function (res) { setTimeout(function () { res({code: 0, content: ""}); }, timeoutMs || 3000); })]) : p;
+    return capped.then(function (r) {
         const ms = Date.now() - t0;
         const dead = r.code === 403 || r.code === 404 || r.code === 410;
         const ok = r.code < 400 && /#EXTM3U/.test(r.content || "");
@@ -334,11 +338,11 @@ function picDirect(u) {
 const logic = {
     async homeContent() { return {class: CLASSES, filters: FILTERS}; },
     async homeVideoContent() {
-        try {
-            const r = await fetchPage("/movie", 5000, true);
-            const list = parseCards(r.html);
-            return {list: list};
-        } catch (e) { return {list: [diagItem("主页", e)]}; }
+        // 零请求秒回: 本源排第一, 进 app 就调 homeVod, 任何网络等待都会卡首页几分钟。
+        // 只回缓存(有才给), 没缓存回空, 用户点分类再拉。
+        const c = pageCache["/movie"];
+        if (c && Date.now() - c.t < 120000) return {list: parseCards(c.html)};
+        return {list: []};
     },
     async categoryContent(tid, pg, filter, extend) {
         const page = Math.max(1, parseInt(pg) || 1);
@@ -379,7 +383,7 @@ const logic = {
         if (!keyword || page > 1) return emptyPage(page);
         const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
         try {
-            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), 4500, true);
+            const r = await fetchPage("/search?q=" + encodeURIComponent(keyword), isQuick ? 3000 : 4000, true);
             const list = parseCards(r.html);
             return {page: 1, pagecount: 1, limit: 24, total: list.length, list: list};
         } catch (e) { return isQuick ? emptyPage(page) : diagPage(page, "搜索", e); }
