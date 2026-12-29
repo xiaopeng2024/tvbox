@@ -8,6 +8,7 @@
 // 站点是 Nuxt SPA，数据走加密 JSON API：POST {host}/api/web/v1/tv/call，
 // AES-256-CBC + HMAC-SHA256，密钥取自站点自身前端 JS（公开下发）。
 // 播放需游客身份：运行时领 token，不写死凭据。封面为加密 .tvi，vod_pic 留空。
+// POST 请求体必须用 body 字段（壳契约）；接口失败时列表返回诊断条目带错误信息。
 import {dual, http} from "../lib/dual.js";
 
 /* ---------------- 纯 JS 加密（壳内无 CryptoJS 保证） ---------------- */
@@ -230,6 +231,23 @@ function uuid() {
         return (c === "x" ? r : (r & 3) | 8).toString(16);
     });
 }
+// 诊断条目：接口失败时不再静默返回空列表，而是在列表里放一条带失败
+// 阶段+错误信息的条目，用户截图即可定位（成功路径不受影响）。
+function errText(e) {
+    const s = e && e.message ? String(e.message) : String(e || "未知错误");
+    return s.length > 140 ? s.slice(0, 140) : s;
+}
+function diagItem(stage, e) {
+    return {
+        vod_id: "aptv-diag",
+        vod_name: "⚠ 苹果影视请求失败（截图发我）",
+        vod_pic: "",
+        vod_remarks: stage + ": " + errText(e)
+    };
+}
+function diagPage(pg, stage, e) {
+    return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 30, total: 1};
+}
 async function apiPost(path, data, token) {
     if (!deviceId) deviceId = uuid();
     const body = Object.assign({}, data, {
@@ -238,27 +256,36 @@ async function apiPost(path, data, token) {
     });
     const enc = b64Encode(aesCbcEncrypt(utf8Encode(JSON.stringify(body))));
     const sig = b64Encode(hmacSha256(HMAC_KEY, utf8Encode(enc)));
-    const headers = {
-        "Content-Type": "text/plain",
-        "X-Post-Signature": sig,
-        "Referer": HOSTS[hostIdx] + "/cinema"
-    };
-    if (token) headers["Authorization"] = "Bearer " + token;
-    let lastErr = null;
-    for (let attempt = 0; attempt < HOSTS.length + 1; attempt++) {
+    // 壳 req 的 POST 请求体字段是 body（qist 已验证源一致），写 data 会被壳
+    // 忽略、发出空 body，接口必失败且被容错吞成空列表——2026-12-29 真机实证。
+    const errs = [];
+    for (let attempt = 0; attempt < HOSTS.length; attempt++) {
+        const host = HOSTS[attempt]; // 先主域名，失败再切备用域名
+        const headers = {
+            "Content-Type": "text/plain",
+            "X-Post-Signature": sig,
+            "Referer": host + "/cinema"
+        };
+        if (token) headers["Authorization"] = "Bearer " + token;
         try {
-            const text = await http(HOSTS[hostIdx] + "/api" + path, {
-                method: "POST", headers, data: enc
+            const text = await http(host + "/api" + path, {
+                method: "POST", headers: headers, body: enc
             });
-            const json = JSON.parse(utf8Decode(aesCbcDecrypt(b64Decode(text.trim()))));
-            if (json && typeof json.code === "number") return json;
-            throw new Error("bad response");
+            if (!text || !text.trim()) throw new Error("响应为空");
+            let json = null;
+            try {
+                json = JSON.parse(utf8Decode(aesCbcDecrypt(b64Decode(text.trim()))));
+            } catch (e) {
+                throw new Error("解密/解析失败，响应前40字: " +
+                    text.trim().slice(0, 40).replace(/\s+/g, " "));
+            }
+            if (json && typeof json.code === "number") { hostIdx = attempt; return json; }
+            throw new Error("响应格式异常");
         } catch (e) {
-            lastErr = e;
-            hostIdx = (hostIdx + 1) % HOSTS.length; // 失败切备用域名重试一次
+            errs.push(host.replace("https://", "") + ": " + errText(e));
         }
     }
-    throw lastErr || new Error("request failed");
+    throw new Error(errs.join("; "));
 }
 async function tv(operation, params, query, payload, token) {
     const data = {operation, params: params || {}, query: query || {}};
@@ -266,7 +293,7 @@ async function tv(operation, params, query, payload, token) {
     if (operation === "playback.session") data.idempotency_key = uuid();
     const res = await apiPost("/web/v1/tv/call", data, token);
     if (res.code !== 200) {
-        const err = new Error(res.message || ("code " + res.code));
+        const err = new Error(operation + " code=" + res.code + " " + (res.message || ""));
         err.code = res.code;
         throw err;
     }
@@ -367,7 +394,7 @@ const logic = {
         try {
             const res = await worksPage(CLASSES[0].type_id, "1", {});
             return {list: res.list || []};
-        } catch (e) { return {list: []}; }
+        } catch (e) { return {list: [diagItem("主页", e)]}; }
     },
     async categoryContent(tid, pg, filter, extend) {
         tid = String(tid || CLASSES[0].type_id);
@@ -388,7 +415,7 @@ const logic = {
                 } catch (e) { /* 板块失效则回退筛选列表 */ }
             }
             return await worksPage(tid, pg, ext);
-        } catch (e) { return emptyPage(pg); }
+        } catch (e) { return diagPage(pg, "分类", e); }
     },
     async detailContent(ids) {
         const id = String(Array.isArray(ids) ? ids[0] : ids);
@@ -438,7 +465,13 @@ const logic = {
                 vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
                 vod_play_url: lines.map(function () { return epNames.join("#"); }).join("$$$")
             }]};
-        } catch (e) { return {list: []}; }
+        } catch (e) {
+            const d = diagItem("详情", e);
+            d.vod_content = d.vod_remarks;
+            d.vod_play_from = "诊断";
+            d.vod_play_url = "失败$aptv-diag";
+            return {list: [d]};
+        }
     },
     async searchContent(wd, quick, pg) {
         const keyword = String(wd || "").trim();
@@ -453,7 +486,7 @@ const logic = {
                     has_more: !!data.has_more, next_cursor: data.next_cursor || ""
                 };
             });
-        } catch (e) { return emptyPage(pg); }
+        } catch (e) { return diagPage(pg, "搜索", e); }
     },
     async playerContent(flag, id) {
         try {
