@@ -18,6 +18,8 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 460 频道/707 线路（2026-12-30 按要求删虎牙一起看组 37 频道/37 线路）、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
 
+看片狂人 v4（2026-12-30 分页扩容）：vodshow 真分页被 CF 拦（出口与真机均只出 1-2 页），且旧版 vodshow 返回不足 30 条时 pagecount 设为当前页致壳停翻；改合并 vodtype 聚合页文章卡 + vodtype/page/2/ 另一套 fed-list 卡（电影 146 条/8 页、连续剧 144/8、综艺动漫 68/4、短剧 80/4，每页 20 条各页首条不同，列表缓存 3 分钟），vodshow 若能过仍优先真分页且 pagecount 恒 999。
+
 ## 源列表（13 个，更新于 2026-12-30）
 
 加载顺序：剧圈圈在线第一，美剧窝第二，多乐影院第三，看片狂人第四，拾光影视第五，低端影视第六，爱追剧影视第七，番茄酱影视第八，奈菲影视第九，4K影视第十，NO视频第十一，厂长资源第十二，苹果影视第十三（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。

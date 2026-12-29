@@ -1,4 +1,4 @@
-// 看片狂人 kpkuang.fyi TVBox JS 源 v3 封面选国内可达源+真分页
+// 看片狂人 kpkuang.fyi TVBox JS 源 v4 封面选国内可达源+分页扩容
 // MacCMS 站: 大类 电影/连续剧/动漫/综艺/短剧, 子类/年份/地区/排序筛选嵌套
 // 列表走 /vodtype/{id}/ 卡片切片分页(vodshow 对部分出口 CF 验证, 筛选时先试 vodshow 失败回退)
 // 搜索走站点 kpdata esearch 接口; 播放走 vodplay?embed=1 配置直链, iframe 线嗅探
@@ -10,6 +10,7 @@ const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, 
 let goodHost = HOSTS[0];
 let lastAttempts = "";
 const lineCache = {};
+const listCache = {};
 
 const CLASSES = [
     {type_id: "1", type_name: "电影"},
@@ -177,6 +178,20 @@ function parseCards(html, host) {
     }
     return list;
 }
+function parseFedCards(html, host) {
+    // /vodtype/{id}/page/2/ 是另一套模板(fed-list), 与聚合页文章卡是不同集合
+    const list = [], seen = {};
+    const re = /<a class="fed-list-pics[^"]*" href="\/voddetail\/(\d+)\/" data-original="([^"]+)"[\s\S]{0,700}?<span class="cinema_title">([^<]+)<\/span>(?:[\s\S]{0,200}?<span class="fed-list-name[^"]*">([^<]*)<\/span>)?/gi;
+    let m;
+    while ((m = re.exec(html))) {
+        if (seen[m[1]]) continue;
+        seen[m[1]] = 1;
+        list.push({vod_id: m[1], vod_name: decode(m[3]),
+            vod_pic: absUrl(m[2], host),
+            vod_remarks: m[4] ? decode(m[4]).replace(/&nbsp;/g, " ") : ""});
+    }
+    return list;
+}
 function b64decode(s) {
     const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let out = "", buf = 0, bits = 0;
@@ -282,21 +297,35 @@ const logic = {
             if (ext.by) qs.push("by=" + encodeURIComponent(ext.by));
             try {
                 const r = await fetchPage("/vodshow/" + id + ".html?" + qs.join("&"),
-                    4500, "/vodtype/" + id + "/", 2);
+                    4000, "/vodtype/" + id + "/", 1);
                 const got = parseCards(r.html, r.host);
                 if (got.length >= 10) {
-                    const full = got.length >= 30;
-                    return {list: got, page: page, pagecount: full ? 999 : page,
-                        limit: got.length, total: full ? 999 * got.length : got.length};
+                    // 不足一页也不能把 pagecount 设成当前页, 壳会停止翻页
+                    return {list: got, page: page, pagecount: 999,
+                        limit: got.length, total: 999 * got.length};
                 }
             } catch (e) { /* 回退聚合页 */ }
             if (ext.year || ext.area || ext.by) {
                 // 筛选页被拦时不能拿未筛选聚合页冒充, 但聚合页至少有内容; 备注靠详情
             }
-            const r2 = await fetchPage("/vodtype/" + id + "/", 7000, "/");
-            const list = parseCards(r2.html, r2.host);
+            const cached = listCache[id];
+            let list;
+            if (cached && Date.now() - cached.t < 180000) list = cached.list;
+            else {
+                const r2 = await fetchPage("/vodtype/" + id + "/", 7000, "/");
+                list = parseCards(r2.html, r2.host);
+                try {
+                    const r3 = await fetchPage("/vodtype/" + id + "/page/2/", 5000, "/vodtype/" + id + "/");
+                    const seenIds = {};
+                    list.forEach(function (v) { seenIds[v.vod_id] = 1; });
+                    parseFedCards(r3.html, r3.host).forEach(function (v) {
+                        if (!seenIds[v.vod_id]) { seenIds[v.vod_id] = 1; list.push(v); }
+                    });
+                } catch (e) { /* 第二套列表拿不到就只用聚合页 */ }
+                listCache[id] = {t: Date.now(), list: list};
+            }
             if (!list.length && page === 1) throw new Error("分类空列表 id=" + id);
-            const size = 30;
+            const size = 20;
             const pages = Math.max(1, Math.ceil(list.length / size));
             return {list: list.slice((page - 1) * size, page * size), page: page,
                 pagecount: pages, limit: size, total: list.length};
