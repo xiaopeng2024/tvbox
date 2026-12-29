@@ -594,11 +594,12 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
         const mode = isSingle ? "S" : "M";
-        eps.push(cleanName + "$" + mode + "|" + v + "|" + pk + "|" + detailId + "|" + host + "|" + playerHost);
+        // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
+        eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
     const mlIdx = html.search(/class\s*=\s*["']?tm-multilink\b/i);
-    const scope = mlIdx >= 0 ? html.slice(mlIdx, mlIdx + 30000) : html;
+    const scope = mlIdx >= 0 ? html.slice(mlIdx, mlIdx + 200000) : html;
 
     const aRe = /<(a|button|li|span)\b([^>]*\b(?:data-vid|data-v)\s*=[^>]*)>([\s\S]*?)<\/\1>/gi;
     let bm;
@@ -615,7 +616,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
         const line = (isSingle ? "在线播放" : "第1集") + "$" + (isSingle ? "S" : "M") + "|" +
-            vid + "|" + cleanPkey + "|" + detailId + "|" + host + "|" + playerHost;
+            encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
     }
@@ -632,7 +633,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     }
 
     if (!eps.length) {
-        eps.push("在线播放$S||" + cleanPkey + "|" + detailId + "|" + host + "|" + playerHost);
+        eps.push("在线播放$S||" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost);
     }
     return eps;
 }
@@ -651,14 +652,23 @@ function fixProtoRelative(html) {
         .replace(/(["'])\/\/([a-z0-9.-]+\.[a-z]{2,}\/)/gi, "$1https://$2");
 }
 
-function buildPhpUrlFromV1(v1Html, playerHost) {
+function buildPhpUrlFromV1(v1Html, playerHost, vid) {
     const pm = /(?:const|var|let)\s+player\s*=\s*['"]([^'"]+)['"]/.exec(v1Html);
     const basePath = pm ? pm[1] : "/v1/player.php";
-    const qs = [];
+    // 对齐维护插件 muedsa/novipnoad-plugin：player.php 只带 id + device。
+    // 旧版把 params[...] 全部拼上，ref 等值含 & / 未编码字符时会撑破 query。
+    const params = {};
     const kvRe = /params\[['"]([^'"]+)['"]\]\s*=\s*['"]([^'"]*)['"]/g;
     let m;
     while ((m = kvRe.exec(v1Html))) {
-        if (m[2]) qs.push(m[1] + "=" + m[2]);
+        if (m[2]) params[m[1]] = m[2];
+    }
+    const qs = [];
+    const idVal = params.id || vid || "";
+    if (idVal) qs.push("id=" + encodeURIComponent(idVal));
+    if (params.device) qs.push("device=" + encodeURIComponent(params.device));
+    if (!qs.length) {
+        Object.keys(params).forEach(k => qs.push(k + "=" + encodeURIComponent(params[k])));
     }
     const rel = qs.length ? (basePath + "?" + qs.join("&")) : basePath;
     if (/^https?:\/\//i.test(rel)) return rel;
@@ -668,40 +678,45 @@ function buildPhpUrlFromV1(v1Html, playerHost) {
 
 async function prepareProxiedPlayer(vid, pkey, refPath, host, playerHost) {
     const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_VIA;
+    // ref 对齐维护插件：传完整详情页 URL（旧版只传路径，vkey 派生/校验对不上）
     const playerV1Url = playerHost + "/v1/?url=" + encodeURIComponent(vid) +
         "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
-        "&ref=" + refPath;
+        "&ref=" + encodeURIComponent(host + refPath);
 
+    const ck1 = cookieHeader(playerHost);
     const r1 = await httpFull(playerV1Url, {
-        headers: {
+        headers: Object.assign({
             "User-Agent": ua,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "Accept-Encoding": "identity",
             "Referer": host + refPath
-        },
+        }, ck1 ? {"Cookie": ck1} : {}),
         timeout: 6000
     });
+    saveCookies(playerHost, r1.headers);
     if (r1.code >= 400 || !r1.content || r1.content.length < 300 || isGarbled(r1.content)) {
         throw new Error("v1加载失败 HTTP" + r1.code);
     }
     let v1Html = r1.content;
 
-    const phpFullUrl = buildPhpUrlFromV1(v1Html, playerHost);
+    const phpFullUrl = buildPhpUrlFromV1(v1Html, playerHost, vid);
     if (phpFullUrl.indexOf("player.php") < 0) {
         return {directUrl: phpFullUrl, referer: playerV1Url};
     }
 
+    const ck2 = cookieHeader(playerHost);
     const r2 = await httpFull(phpFullUrl, {
-        headers: {
+        headers: Object.assign({
             "User-Agent": ua,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
             "Accept-Encoding": "identity",
             "Referer": playerV1Url
-        },
+        }, ck2 ? {"Cookie": ck2} : {}),
         timeout: 6000
     });
+    saveCookies(playerHost, r2.headers);
     if (r2.code >= 400 || !r2.content || r2.content.length < 300 || isGarbled(r2.content)) {
         throw new Error("player.php加载失败 HTTP" + r2.code);
     }
@@ -714,15 +729,26 @@ async function prepareProxiedPlayer(vid, pkey, refPath, host, playerHost) {
 
     // 2. 准备同源 v1 页面：放行 top !== self 写入 sessionStorage['vkey']，并把 play_iframe 指向同源 phpProxyUrl
     v1Html = injectBase(fixProtoRelative(v1Html), baseHref);
+    // 放行嵌入检查：覆盖 window.top!==window.self 与裸 top!==self 两种写法，
+    // 以及 === 形式的反向判断（旧版只改了带前缀的 !==，裸写法漏改会不写 vkey）
     v1Html = v1Html
         .replace(/(\b[A-Za-z_$][\w$]*)\.top\s*!==?\s*\1\.self/g, "true")
-        .replace(/(\b[A-Za-z_$][\w$]*)\.self\s*!==?\s*\1\.top/g, "true");
+        .replace(/(\b[A-Za-z_$][\w$]*)\.self\s*!==?\s*\1\.top/g, "true")
+        .replace(/(\b[A-Za-z_$][\w$]*)\.top\s*===?\s*\1\.self/g, "false")
+        .replace(/(\b[A-Za-z_$][\w$]*)\.self\s*===?\s*\1\.top/g, "false")
+        .replace(/([^\w$.])top\s*!==?\s*self([^\w$])/g, "$1true$2")
+        .replace(/([^\w$.])self\s*!==?\s*top([^\w$])/g, "$1true$2")
+        .replace(/([^\w$.])top\s*===?\s*self([^\w$])/g, "$1false$2")
+        .replace(/([^\w$.])self\s*===?\s*top([^\w$])/g, "$1false$2");
 
     const urlDeclRe = /(?:const|var|let)\s+url\s*=\s*player\s*\+\s*['"]\?['"]\s*\+\s*qs\.join\(['"]&['"]\)\s*;/;
     if (urlDeclRe.test(v1Html)) {
         v1Html = v1Html.replace(urlDeclRe, "const url = " + JSON.stringify(phpProxyUrl) + ";");
-    } else {
+    } else if (/<iframe\b[^>]*id\s*=\s*["']play_iframe["']/i.test(v1Html)) {
         v1Html = v1Html.replace(/(<iframe\b[^>]*id\s*=\s*["']play_iframe["'][^>]*src\s*=\s*["'])[^"']*(["'])/i, "$1" + phpProxyUrl + "$2");
+    } else {
+        // v1 页里没有现成 iframe 时，JS 动态建 iframe 的 src 拼法也兜底改指向同源 php
+        v1Html = v1Html.replace(/(['"])[^'"]*player\.php[^'"]*\1/g, JSON.stringify(phpProxyUrl));
     }
 
     const v1Key = putPlayHtml(v1Html);
@@ -822,15 +848,19 @@ const logic = {
             const desc = cleanDescription(html);
 
             let pkey = "", vid = "";
+            // playInfo 是 JSON：window.playInfo={"vid":"...","pkey":"..."}
+            // 键名带引号，旧正则 \bpkey\s*: 匹配不到，pkey 恒空 ->
+            // 多集每集都因 !pkey 掉进单集详情页嗅探分支，而多集详情页
+            // 初始不加载任何一集，必然播不了（单集走该分支所以正常）。
             const piM = /window\.playInfo\s*=\s*\{([\s\S]*?)\}/i.exec(html);
             if (piM) {
-                const pm = /\bpkey\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
-                const vm = /\bvid\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
+                const pm = /["']?\bpkey["']?\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
+                const vm = /["']?\bvid["']?\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
                 if (pm) pkey = pm[1];
                 if (vm) vid = vm[1];
             }
             if (!pkey) {
-                const pm = /\bpkey\s*[:=]\s*["']([^"']{8,})["']/i.exec(html);
+                const pm = /["']?\bpkey["']?\s*[:=]\s*["']([^"']{8,})["']/i.exec(html);
                 if (pm) pkey = pm[1];
             }
 
@@ -864,8 +894,8 @@ const logic = {
     async playerContent(flag, id, flags) {
         const parts = String(id || "").split("|");
         const mode = parts[0] || "S";
-        const vid = parts[1] || "";
-        const pkey = parts[2] || "";
+        const vid = safeUnencode(parts[1] || "");
+        const pkey = safeUnencode(parts[2] || "");
         const detail = parts[3] || "";
         const host = parts[4] || goodHost || HOSTS[0];
         const playerHost = parts[5] || host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
@@ -902,22 +932,43 @@ const logic = {
             }
         } catch (e) {}
 
-        // 兜底：原详情页嗅探
+        // 兜底：该集自己的 v1 播放页嗅探（ref 传完整详情 URL，对齐维护插件）。
+        // 不能回详情页：多集详情页初始不加载任何一集（等点 multilink 按钮），
+        // 嗅探详情页必然找不到视频，这正是旧版多集播不了的表现。
         return {
             parse: 1,
             jx: 0,
-            url: host + refPath,
-            header: {"User-Agent": UA_VIA, "Referer": host + "/"}
+            url: playerHost + "/v1/?url=" + encodeURIComponent(vid) +
+                "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
+                "&ref=" + encodeURIComponent(host + refPath),
+            header: {"User-Agent": UA_VIA, "Referer": host + refPath}
         };
     },
     // 同步本地代理：返回预拉取的同源 v1 / player.php HTML（严格遵守 dual.js safeProxy 规范）
     proxy(params) {
         try {
+            // params 形状容错（与 aptv 封面 proxy 同款）：对象 / JSON 字符串 /
+            // query 字符串 "k=p1&t=v1.html" / 值是数组 / 多重编码。
+            // 旧版只认对象与 JSON，旧壳若传 query 字符串 key 取不到，
+            // WebView 拿到的是占位 PNG，多集必然嗅不到视频。
             let p = params;
             if (typeof p === "string") {
-                try { p = JSON.parse(p); } catch (e) { p = {}; }
+                const s = p.trim();
+                if (s.charAt(0) === "{") { try { p = JSON.parse(s); } catch (e) { p = null; } }
+                if (!p || typeof p !== "object") {
+                    p = {};
+                    s.split("&").forEach(function (pair) {
+                        const i = pair.indexOf("=");
+                        if (i > 0) p[pair.slice(0, i)] = pair.slice(i + 1);
+                    });
+                }
             }
-            const key = p && p.k ? String(p.k) : "";
+            let key = p && p.k != null ? p.k : "";
+            if (Array.isArray(key)) key = key.length ? key[0] : "";
+            key = String(key || "");
+            for (let i = 0; i < 3 && key && key.indexOf("%") >= 0; i++) {
+                try { key = decodeURIComponent(key); } catch (e) { break; }
+            }
             const html = key ? playHtmlCache[key] : "";
             if (html) {
                 const hdrs = {"Cache-Control": "no-store"};
