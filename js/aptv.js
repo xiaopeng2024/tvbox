@@ -306,10 +306,16 @@ function decryptTvi(bytes) {
         bytes[0] !== 0x54 || bytes[1] !== 0x56 || bytes[2] !== 0x49 || bytes[3] !== 0x4d)
         throw new Error("not TVIMAGE1");
     const hlen = (bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11];
+    if (!(hlen > 0) || 12 + hlen + 16 > bytes.length)
+        throw new Error("cover header truncated");
     const header = bytes.subarray ? bytes.subarray(12, 12 + hlen) : bytes.slice(12, 12 + hlen);
     const meta = JSON.parse(utf8Decode(header));
+    if (!meta || typeof meta !== "object") throw new Error("cover meta invalid");
     const nonce = b64UrlDecode(meta.nonce);
     const wrapped = b64UrlDecode(meta.wrapped_key);
+    if (nonce.length !== 12 || wrapped.length < 32 ||
+        !/^[0-9a-fA-F]{64}$/.test(String(meta.plaintext_sha256 || "")))
+        throw new Error("cover meta fields invalid");
     const mask = sha256(utf8Encode("tv.image-envelope/v3/wrapped-key")
         .concat([0], Array.prototype.slice.call(nonce), hexBytes(meta.plaintext_sha256), [0],
             utf8Encode(String(meta.asset_id || "")), [0],
@@ -365,57 +371,119 @@ function picOf(w) {
     if (!u) return "";
     if (u.indexOf(".tvi") < 0) return u;
     if (proxyUrlFn) {
-        try { return proxyUrlFn({type: "img", url: u}); } catch (e) {}
+        try {
+            const r = proxyUrlFn({type: "img", url: u});
+            if (typeof r === "string" && r) return r;
+        } catch (e) {}
     }
     let base = "";
     try { if (typeof getProxy === "function") base = getProxy(true); } catch (e) {}
-    if (!base) base = "http://127.0.0.1:9978/proxy?do=js";
+    if (typeof base !== "string" || !base) base = "http://127.0.0.1:9978/proxy?do=js";
     return base + "&type=img&url=" + encodeURIComponent(u);
+}
+// proxy 失败兜底图：1x1 透明 PNG。proxy 绝不能抛错、绝不能返回
+// null/短数组/非 200 状态——jun 壳（TVBoxOSC fork）NanoHTTPD 处理
+// [404/502, "text/plain", ""] 这类三元素错误数组时状态映射为 null，
+// sendResponse 直接 FATAL 崩掉整个 app（2026-12-29 真机刷热门推荐
+// 第 2 页，30 张封面并发只要一张失败走 502 分支就闪退）。
+// 一律 200 + 占位图，图片加载器只会显示空白，不崩。
+const PLACEHOLDER_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+function placeholderImg() {
+    return {mime: "image/png", b64: PLACEHOLDER_B64, bytes: b64Decode(PLACEHOLDER_B64)};
 }
 function proxyResult(img) {
     const headers = {"Cache-Control": "public, max-age=86400"};
+    // 形状校验：img 不完整（缓存损坏/解密半成品）一律换占位图，
+    // 保证状态恒为整数 200、mime 恒为字符串、正文恒非空。
+    if (!img || typeof img.mime !== "string" || !img.mime ||
+        typeof img.b64 !== "string" || !img.b64 || !img.bytes || !img.bytes.length)
+        img = placeholderImg();
     // 旧壳 proxy 同步取数组并 JSON 化，正文只能是 base64 字符串 + 第五位 1；
     // 带 Spider.proxyUrl 的新壳正文给字节数组；其余壳按 FongMi/drpy
     // 已验证的 [code, mime, base64, headers, 1] 形状返回。
     if (isLegacy() || !proxyUrlFn) return [200, img.mime, img.b64, headers, 1];
     return [200, img.mime, Array.prototype.slice.call(img.bytes), headers];
 }
-function coverProxy(params) {
-    let url = params && params.url ? String(params.url) : "";
-    if (url && url.indexOf("http") !== 0) {
-        try { url = decodeURIComponent(url); } catch (e) {}
+function placeholderResult() {
+    try { return proxyResult(placeholderImg()); }
+    catch (e) {
+        return [200, "image/png", PLACEHOLDER_B64,
+            {"Cache-Control": "public, max-age=86400"}, 1];
     }
-    if (!/^https:\/\//.test(url) || url.indexOf(".tvi") < 0)
-        return [404, "text/plain", ""];
-    const hit = coverCache[url];
-    if (hit) return proxyResult(hit);
-    const headers = {
-        "Referer": "https://aptv8.com/",
-        "Connection": "keep-alive",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
-    };
-    if (isLegacy()) {
-        // 旧壳 req 同步，buffer:2 返回 base64 正文；proxy 必须同步返回数组。
-        try {
-            const res = req(url, {headers: headers, buffer: 2});
-            if (res && res.code != null && Number(res.code) >= 400)
-                throw new Error("HTTP " + res.code);
-            const content = typeof res === "string" ? res
-                : (res && res.content != null ? String(res.content) : "");
-            const img = decryptTvi(b64Decode(content));
-            cachePut(url, img);
-            return proxyResult(img);
-        } catch (e) {
-            return [502, "text/plain", "cover: " + errText(e)];
+}
+function proxyUrlParam(params) {
+    // params 形状容错：对象 / JSON 字符串 / query 字符串，url 可能是数组，
+    // 可能被壳多重 encodeURIComponent。任何异常都返回空串走占位图。
+    try {
+        let p = params;
+        if (typeof p === "string") {
+            const s = p.trim();
+            if (s.charAt(0) === "{") { try { p = JSON.parse(s); } catch (e) { p = null; } }
+            if (!p || typeof p !== "object") {
+                p = {};
+                s.split("&").forEach(function (pair) {
+                    const i = pair.indexOf("=");
+                    if (i > 0) p[pair.slice(0, i)] = pair.slice(i + 1);
+                });
+            }
         }
+        let url = p && p.url != null ? p.url : "";
+        if (Array.isArray(url)) url = url.length ? url[0] : "";
+        url = String(url || "");
+        for (let i = 0; i < 3 && url && !/^https?:\/\//.test(url) &&
+             url.indexOf("%") >= 0; i++) {
+            try { url = decodeURIComponent(url); } catch (e) { break; }
+        }
+        return url;
+    } catch (e) { return ""; }
+}
+function coverProxy(params) {
+    // 全程 try/catch：proxy 永不抛错、永不返回 null/undefined/非 200。
+    try {
+        const url = proxyUrlParam(params);
+        if (!/^https:\/\//.test(url) || url.indexOf(".tvi") < 0)
+            return placeholderResult();
+        const hit = coverCache[url];
+        if (hit) return proxyResult(hit);
+        const headers = {
+            "Referer": "https://aptv8.com/",
+            "Connection": "keep-alive",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
+        };
+        if (isLegacy()) {
+            // 旧壳 req 同步，buffer:2 返回 base64 正文；proxy 必须同步返回数组。
+            try {
+                const res = req(url, {headers: headers, buffer: 2});
+                if (res && typeof res === "object" && res.code != null &&
+                    Number(res.code) >= 400)
+                    throw new Error("HTTP " + res.code);
+                const content = typeof res === "string" ? res
+                    : (res && res.content != null ? String(res.content)
+                        : (res && res.body != null ? String(res.body) : ""));
+                if (!content) throw new Error("empty cover response");
+                const img = decryptTvi(b64Decode(content));
+                try { cachePut(url, img); } catch (e) {}
+                return proxyResult(img);
+            } catch (e) {
+                return placeholderResult();
+            }
+        }
+        // 新壳异步：http 同步抛错、Promise reject、解密失败全走占位图，
+        // Promise 恒 resolve 成合法形状，绝不 reject 给壳。
+        let pending;
+        try { pending = http(url, {headers: headers, buffer: 2}); }
+        catch (e) { return Promise.resolve(placeholderResult()); }
+        return Promise.resolve(pending).then(function (content) {
+            try {
+                if (!content) throw new Error("empty cover response");
+                const img = decryptTvi(b64Decode(String(content)));
+                try { cachePut(url, img); } catch (e) {}
+                return proxyResult(img);
+            } catch (e) { return placeholderResult(); }
+        }).catch(function () { return placeholderResult(); });
+    } catch (e) {
+        return placeholderResult();
     }
-    return http(url, {headers: headers, buffer: 2}).then(function (content) {
-        const img = decryptTvi(b64Decode(String(content || "")));
-        cachePut(url, img);
-        return proxyResult(img);
-    }).catch(function (e) {
-        return [502, "text/plain", "cover: " + errText(e)];
-    });
 }
 
 /* ---------------- API ---------------- */
