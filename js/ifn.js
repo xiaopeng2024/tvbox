@@ -4,7 +4,7 @@
 // -> playlistPath (/api/play/<token>.m3u8)，分片需 UA+Referer 头。
 // 注意：1 积分解锁一集、24 小时内重看不扣。凭据只从 ext 读，禁止写死
 // （仓库公开）。ext 格式：{"email":"...","password":"..."} 或 "email|password"。
-import {dual, http, isLegacy} from "../lib/dual.js";
+import {dual, http} from "../lib/dual.js";
 const HOST = "https://cn1.ifn.watch";
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 let creds = {email: "", password: ""};
@@ -109,17 +109,10 @@ async function play(flag, id) {
     throw new Error("播放失败");
 }
 
-let proxyUrlBuilder = null; const diagCache = {}; let diagSeq = 0;
-function utf8ToB64(str){const bytes=[];for(let i=0;i<str.length;i++){let c=str.charCodeAt(i);if(c<128)bytes.push(c);else if(c<2048){bytes.push(192|(c>>6),128|(c&63));}else{bytes.push(224|(c>>12),128|((c>>6)&63),128|(c&63));}}const t="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let o="";for(let i=0;i<bytes.length;i+=3){const a=bytes[i],b=i+1<bytes.length?bytes[i+1]:0,d=i+2<bytes.length?bytes[i+2]:0;o+=t[a>>2]+t[((a&3)<<4)|(b>>4)]+(i+1<bytes.length?t[((b&15)<<2)|(d>>6)]:"=")+(i+2<bytes.length?t[d&63]:"=");}return o;}
 function diagPlayResult(msg){
-    const html="<!DOCTYPE html><html><head><meta charset=utf-8></head><body style='background:#111;color:#fff;font-size:22px;padding:24px;white-space:pre-wrap'>IFN 播放失败\n\n"+String(msg).replace(/</g,"&lt;")+"\n\n播放需要登录账号：请使用本地配置（ext 已填 email/password），公开配置 ext 为空无法播放。</body></html>";
-    const key="d"+(++diagSeq)+"_"+(Date.now()%100000); diagCache[key]=html;
-    let url="";
-    if(typeof proxyUrlBuilder==="function"){try{url=proxyUrlBuilder({k:key})||"";}catch(e){}}
-    if(!/^https?:\/\//i.test(url)){let base="";try{if(typeof getProxy==="function")base=String(getProxy(true)||"");}catch(e){}if(!base)base="http://127.0.0.1:9978/proxy?do=js";url=base+(base.indexOf("?")>=0?"&":"?")+"k="+encodeURIComponent(key);}
-    return {parse:1,jx:0,url:url,header:{"User-Agent":UA}};
+    return {parse:0,jx:0,url:"",msg:"IFN播放失败: "+String(msg)+" [ext="+(creds.email?"已填":"空")+"]（播放需登录账号，请用本地配置 ext 已填 email/password）"};
 }
-dual({
+const logic = {
     init(ext) { parseExt(ext); },
     async homeContent(filter) {
         return {class: CLASSES, filters: FILTERS};
@@ -154,24 +147,12 @@ dual({
             return {list: list, page: 1, pagecount: 1, limit: list.length, total: list.length};
         } catch (e) { return diagPage("搜索", e); }
     },
-    setProxyUrl(fn) { proxyUrlBuilder = fn; },
     async playerContent(flag, id) {
         try { return await play(flag, id); }
         catch (e) { return diagPlayResult(errText(e)); }
     },
     proxy(params) {
-        try {
-            let p = params;
-            if (typeof p === "string") { p = {}; params.split("&").forEach(function (pair) { const i = pair.indexOf("="); if (i > 0) p[pair.slice(0, i)] = pair.slice(i + 1); }); }
-            let key = p && p.k != null ? String(Array.isArray(p.k) ? p.k[0] : p.k) : "";
-            for (let i = 0; i < 3 && key.indexOf("%") >= 0; i++) { try { key = decodeURIComponent(key); } catch (e) { break; } }
-            const html = diagCache[key];
-            if (html) {
-                const hdrs = {"Cache-Control": "no-store"};
-                if (isLegacy()) return [200, "text/html; charset=utf-8", utf8ToB64(html), hdrs, 1];
-                return [200, "text/html; charset=utf-8", html, hdrs];
-            }
-        } catch (e) {}
         return [200, "image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=", {"Cache-Control": "no-store"}, 1];
     }
-});
+};
+export default dual(logic);
