@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v9(ProxyPin抓包:沙箱执行完整性JS伪造DOM/canvas/flex+wasm宿主导入截获ckey/vkey) 原v8（v7诊断:atob变量拼接解析1376字符但变换未匹配魔数,bf=176;v8宽变换求解+解码hex诊断。原v7（2026-12-29 v6诊断:atob(M2+uIZ+Ut3Q+Vx)变量拼接+滚动XOR变换(E8N=(211+idx*13)&255,步进+29)。v7变量解析器+变换求解。原v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M7·v9，诊断 D7。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
+// NO视频 novipnoad TVBox JS 源 v10(QuickJS兼容:i64 hi/lo不用BigInt、imul兜底、诊断预览) 原v9(ProxyPin抓包:沙箱执行完整性JS伪造DOM/canvas/flex+wasm宿主导入截获ckey/vkey) 原v8（v7诊断:atob变量拼接解析1376字符但变换未匹配魔数,bf=176;v8宽变换求解+解码hex诊断。原v7（2026-12-29 v6诊断:atob(M2+uIZ+Ut3Q+Vx)变量拼接+滚动XOR变换(E8N=(211+idx*13)&255,步进+29)。v7变量解析器+变换求解。原v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M7·v10，诊断 D7。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
 // v4（2026-12-29：v3 真机集名 E07·v3、地址
 // M3|ftn-1798331744|... 已证明新 JS 加载且 vid 正确——截图里的「l」其实是
 // 分隔符 | 渲染得像小写 L，vid 本体一直是对的。真失败是直解在 app 内失败、
@@ -635,8 +635,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const pk = safeUnencode(epPkey || cleanPkey);
         // v4：多集 mode 改 M5、集名带 ·v5，真机截图即可证明跑的是新 JS
         // （播放地址显示 M5|ftn-...，| 渲染像小写 l 属正常）。
-        const mode = isSingle ? "S" : "M9";
-        if (!isSingle && cleanName.indexOf("v9") < 0) cleanName += "·v9";
+        const mode = isSingle ? "S" : "M10";
+        if (!isSingle && cleanName.indexOf("v10") < 0) cleanName += "·v10";
         // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
@@ -658,7 +658,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v9") + "$" + (isSingle ? "S" : "M9") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v10") + "$" + (isSingle ? "S" : "M10") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -776,9 +776,28 @@ function wasmReader(bytes, pos) {
 }
 
 /* ---- wasm 模块解析（Type/Import/Function/Table/Export/Element/Code/Data） ---- */
+
+/* v10 QuickJS 兼容:Math.imul 兜底 + i64 hi/lo 双字(不用 BigInt) */
+function imul32(a,b){a=a|0;b=b|0;const ah=(a>>>16)&0xffff,al=a&0xffff,bh=(b>>>16)&0xffff,bl=b&0xffff;return ((al*bl)+(((ah*bl+al*bh)<<16)>>>0))|0;}
+function I64(lo,hi){return {lo:lo|0,hi:hi|0};}
+function i64FromI32(x){x=x|0;return I64(x,x<0?-1:0);}
+function i64FromU32(x){return I64(x|0,0);}
+function toI64v(x){if(x&&typeof x==="object")return I64(x.lo,x.hi);return i64FromI32(x|0);}
+function i64Add(a,b){const lo=(a.lo>>>0)+(b.lo>>>0);const carry=lo>0xffffffff?1:0;return I64(lo|0,(a.hi+b.hi+carry)|0);}
+function i64Neg(a){const lo=((~a.lo)+1)|0;return I64(lo,(~a.hi+(lo===0?1:0))|0);}
+function i64Sub(a,b){return i64Add(a,i64Neg(b));}
+function i64Mul(a,b){const a0=a.lo&0xffff,a1=(a.lo>>>16)&0xffff,a2=a.hi&0xffff,a3=(a.hi>>>16)&0xffff;const b0=b.lo&0xffff,b1=(b.lo>>>16)&0xffff,b2=b.hi&0xffff,b3=(b.hi>>>16)&0xffff;let r0=a0*b0;let r1=a0*b1+a1*b0+Math.floor(r0/65536);r0&=0xffff;let r2=a0*b2+a1*b1+a2*b0+Math.floor(r1/65536);r1&=0xffff;let r3=a0*b3+a1*b2+a2*b1+a3*b0+Math.floor(r2/65536);r2&=0xffff;r3&=0xffff;return I64((r0|(r1<<16))|0,(r2|(r3<<16))|0);}
+function i64CmpU(a,b){const ah=a.hi>>>0,bh=b.hi>>>0;if(ah!==bh)return ah<bh?-1:1;const al=a.lo>>>0,bl=b.lo>>>0;return al===bl?0:(al<bl?-1:1);}
+function i64DivModU(a,b){let q=I64(0,0),r=I64(0,0);for(let i=63;i>=0;i--){r=I64((r.lo<<1)|((r.hi>>>31)&1),(r.hi<<1)|0);const bit=i>=32?((a.hi>>>(i-32))&1):((a.lo>>>i)&1);r.lo=(r.lo|bit)|0;if(i64CmpU(r,b)>=0){r=i64Sub(r,b);if(i>=32)q.hi=(q.hi|(1<<(i-32)))|0;else q.lo=(q.lo|(1<<i))|0;}}return {q:q,r:r};}
+function i64Shl(a,n){n&=63;if(n===0)return I64(a.lo,a.hi);if(n<32)return I64(a.lo<<n,(a.hi<<n)|(a.lo>>>(32-n)));return I64(0,a.lo<<(n-32));}
+function i64ShrS(a,n){n&=63;if(n===0)return I64(a.lo,a.hi);if(n<32)return I64((a.lo>>>n)|(a.hi<<(32-n)),a.hi>>n);return I64(a.hi>>(n-32),a.hi<0?-1:0);}
+function i64ShrU(a,n){n&=63;if(n===0)return I64(a.lo,a.hi);if(n<32)return I64((a.lo>>>n)|(a.hi<<(32-n)),(a.hi>>>n)|0);return I64((a.hi>>>(n-32))|0,0);}
+function i64Rotl(a,n){n&=63;if(!n)return I64(a.lo,a.hi);const x=i64Shl(a,n),y=i64ShrU(a,64-n);return I64(x.lo|y.lo,x.hi|y.hi);}
+function i64Rotr(a,n){n&=63;if(!n)return I64(a.lo,a.hi);const x=i64ShrU(a,n),y=i64Shl(a,64-n);return I64(x.lo|y.lo,x.hi|y.hi);}
+function readI64Leb(r){let lo=0,hi=0,shift=0,bb;do{bb=r.u8();const v=bb&0x7f;if(shift<32){lo=(lo|(v<<shift))|0;if(shift>25)hi=(hi|(v>>>(32-shift)))|0;}else hi=(hi|(v<<(shift-32)))|0;shift+=7;}while(bb&0x80);if(shift<64&&(bb&0x40)){if(shift<32){lo=(lo|(-1<<shift))|0;hi=-1;}else hi=(hi|(-1<<(shift-32)))|0;}return I64(lo,hi);}
 function parseWasmModule(input) {
     const mod = {
-        memory: new Array(65536).fill(0),
+        memory: (function(){const a=[];for(let i=0;i<65536;i++)a.push(0);return a;})(),
         bodies: [],
         extraLocals: [],
         types: [],
@@ -862,11 +881,11 @@ function parseWasmModule(input) {
                     const eop = r.u8();
                     if (eop === 0x0b) break;
                     else if (eop === 0x41) val = r.s32();
-                    else if (eop === 0x42) { let bb, sh = 0n, res = 0n; do { bb = r.u8(); res |= BigInt(bb & 0x7f) << sh; sh += 7n; } while ((bb & 0x80) !== 0); if (bb & 0x40) res |= -1n << sh; val = BigInt.asIntN(64, res); }
+                    else if (eop === 0x42) val = readI64Leb(r);
                     else if (eop === 0x23) val = mod.globals[r.u32()] | 0;
                     else throw new Error("wasm全局初始化不支持0x" + eop.toString(16));
                 }
-                mod.globals.push(typeof val === 'bigint' ? val : val | 0);
+                mod.globals.push((val&&typeof val==='object')?val:(val|0));
             }
         } else if (id === 7) { // Export
             const n = r.u32();
@@ -975,7 +994,7 @@ function decodeWasmFunc(mod, bodyIdx) {
         else if (op === 0x0e) { const cnt = r.u32(); const tg = []; for (let ti = 0; ti < cnt; ti++) tg.push(r.u32()); tg.push(r.u32()); brTables[ops.length] = tg; imm = 0; }
         else if (op === 0x02 || op === 0x03 || op === 0x04) { imm = r.s32(); arity = wasmBlockArity(mod, imm); }
         else if ((op >= 0x28 && op <= 0x3e)) { r.u32(); imm = r.u32(); }
-        else if (op === 0x42) { let bb, sh = 0n, res = 0n; do { bb = r.u8(); res |= BigInt(bb & 0x7f) << sh; sh += 7n; } while ((bb & 0x80) !== 0); if (bb & 0x40) res |= -1n << sh; imm = BigInt.asIntN(64, res); }
+        else if (op === 0x42) imm = readI64Leb(r);
         else if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0b || op === 0x0f ||
                  op === 0x1a || op === 0x1b || (op >= 0x45 && op <= 0x4f) ||
                  (op >= 0x45 && op <= 0xbf) || (op >= 0xc0 && op <= 0xc4)) imm = 0;
@@ -1018,7 +1037,7 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
     const type = wasmFuncType(mod, funcIdx);
     const resultArity = type ? type.results.length : 0;
     const locals = [];
-    for (let i = 0; i < args.length; i++) locals.push(args[i] | 0);
+    for (let i = 0; i < args.length; i++) locals.push((args[i]&&typeof args[i]==="object")?args[i]:(args[i]|0));
     for (let i = 0; i < mod.extraLocals[bodyIdx]; i++) locals.push(0);
     const dec = decodeWasmFunc(mod, bodyIdx);
     const ops = dec.ops, imms = dec.imms, arities = dec.arities;
@@ -1087,8 +1106,8 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
         const rets = wasmInvoke(mod, callee, argv, hostCb, stepCb, depth + 1, state, importFns);
         for (let i = 0; i < rets.length; i++) stack.push(rets[i]);
     }
-    function toI32(x) { return typeof x === "bigint" ? Number(BigInt.asIntN(32, x)) : x | 0; }
-    function toI64(x) { return typeof x === "bigint" ? x : BigInt(x | 0); }
+    function toI32(x) { return (x&&typeof x==="object") ? x.lo|0 : x | 0; }
+    function toI64(x) { return toI64v(x); }
     function effAddr(base, offset) { return (toI32(base) >>> 0) + (offset >>> 0); }
     function checkRange(addr, len) {
         if (addr < 0 || addr + len > mem.length) throw new Error("wasm trap: out of bounds memory access");
@@ -1192,7 +1211,7 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
             let res = 0;
             if (op === 0x6a) res = (x + y) | 0;
             else if (op === 0x6b) res = (x - y) | 0;
-            else if (op === 0x6c) res = Math.imul(x, y);
+            else if (op === 0x6c) res = imul32(x, y);
             else if (op === 0x6d) {
                 if (y === 0) throw new Error("wasm trap: integer divide by zero");
                 if (x === -2147483648 && y === -1) throw new Error("wasm trap: integer overflow");
@@ -1222,53 +1241,57 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
         }
         else if (op === 0x42) stack.push(imm);
         else if (op >= 0x50 && op <= 0x5a) {
-            if (op === 0x50) stack.push(toI64(stack.pop()) === 0n ? 1 : 0);
+            if (op === 0x50) { const x = toI64(stack.pop()); stack.push((x.lo===0&&x.hi===0) ? 1 : 0); }
             else { const y = toI64(stack.pop()), x = toI64(stack.pop()); let res = 0;
-                const xu = BigInt.asUintN(64, x), yu = BigInt.asUintN(64, y);
-                if (op === 0x51) res = x === y; else if (op === 0x52) res = x !== y;
-                else if (op === 0x53) res = x < y; else if (op === 0x54) res = xu < yu;
-                else if (op === 0x55) res = x > y; else if (op === 0x56) res = xu > yu;
-                else if (op === 0x57) res = x <= y; else if (op === 0x58) res = xu <= yu;
-                else if (op === 0x59) res = x >= y; else if (op === 0x5a) res = xu >= yu;
+                const eq = x.lo===y.lo && x.hi===y.hi;
+                const ltS = x.hi!==y.hi ? x.hi<y.hi : (x.lo>>>0)<(y.lo>>>0);
+                const ltU = i64CmpU(x,y)<0;
+                if (op === 0x51) res = eq; else if (op === 0x52) res = !eq;
+                else if (op === 0x53) res = ltS; else if (op === 0x54) res = ltU;
+                else if (op === 0x55) res = !ltS && !eq; else if (op === 0x56) res = !ltU && !eq;
+                else if (op === 0x57) res = ltS || eq; else if (op === 0x58) res = ltU || eq;
+                else if (op === 0x59) res = !ltS; else if (op === 0x5a) res = !ltU;
                 stack.push(res ? 1 : 0); }
         }
         else if (op >= 0x79 && op <= 0x8a) {
-            if (op <= 0x7b) { const x = BigInt.asUintN(64, toI64(stack.pop()));
-                if (op === 0x79) { let c = 0; while (c < 64 && ((x >> BigInt(63 - c)) & 1n) === 0n) c++; stack.push(BigInt(c)); }
-                else if (op === 0x7a) { let c = 0; while (c < 64 && ((x >> BigInt(c)) & 1n) === 0n) c++; stack.push(BigInt(c)); }
-                else { let c = 0, v = x; while (v) { c += Number(v & 1n); v >>= 1n; } stack.push(BigInt(c)); } }
-            else { const y = toI64(stack.pop()), x = toI64(stack.pop()); let res = 0n;
-                const xu = BigInt.asUintN(64, x), yu = BigInt.asUintN(64, y);
-                if (op === 0x7c) res = x + y; else if (op === 0x7d) res = x - y;
-                else if (op === 0x7e) res = x * y;
-                else if (op === 0x7f) { if (!y) throw new Error("wasm trap: integer divide by zero"); res = x / y; }
-                else if (op === 0x80) { if (!yu) throw new Error("wasm trap: integer divide by zero"); res = xu / yu; }
-                else if (op === 0x81) { if (!y) throw new Error("wasm trap: integer divide by zero"); res = x % y; }
-                else if (op === 0x82) { if (!yu) throw new Error("wasm trap: integer divide by zero"); res = xu % yu; }
-                else if (op === 0x83) res = x & y; else if (op === 0x84) res = x | y;
-                else if (op === 0x85) res = x ^ y;
-                else if (op === 0x86) res = x << (y & 63n);
-                else if (op === 0x87) res = x >> (y & 63n);
-                else if (op === 0x88) res = xu >> (y & 63n);
-                else if (op === 0x89) { const n = y & 63n; res = (xu << n) | (xu >> ((64n - n) & 63n)); }
-                else if (op === 0x8a) { const n = y & 63n; res = (xu >> n) | (xu << ((64n - n) & 63n)); }
-                stack.push(BigInt.asIntN(64, res)); }
+            if (op <= 0x7b) { const x = toI64(stack.pop());
+                if (op === 0x79) stack.push(i64FromI32(x.hi!==0?clz32(x.hi):32+clz32(x.lo)));
+                else if (op === 0x7a) { let c=0; if(x.lo===0){c=32;let v=x.hi>>>0;while(v&&!(v&1)){c++;v>>>=1;} if(x.hi===0)c=64;} else {let v=x.lo>>>0;while(!(v&1)){c++;v>>>=1;}} stack.push(i64FromI32(c)); }
+                else { let c=0;let v=x.lo>>>0;while(v){c+=v&1;v>>>=1;} v=x.hi>>>0;while(v){c+=v&1;v>>>=1;} stack.push(i64FromI32(c)); } }
+            else { const y = toI64(stack.pop()), x = toI64(stack.pop()); let res;
+                if (op === 0x7c) res = i64Add(x,y); else if (op === 0x7d) res = i64Sub(x,y);
+                else if (op === 0x7e) res = i64Mul(x,y);
+                else if (op === 0x7f || op === 0x81) { if (y.lo===0&&y.hi===0) throw new Error("wasm trap: integer divide by zero");
+                    const sx=x.hi<0, sy=y.hi<0; const dm=i64DivModU(sx?i64Neg(x):x, sy?i64Neg(y):y);
+                    res = op===0x7f ? ((sx!==sy)?i64Neg(dm.q):dm.q) : (sx?i64Neg(dm.r):dm.r); }
+                else if (op === 0x80 || op === 0x82) { if (y.lo===0&&y.hi===0) throw new Error("wasm trap: integer divide by zero");
+                    const dm=i64DivModU(x,y); res = op===0x80?dm.q:dm.r; }
+                else if (op === 0x83) res = I64(x.lo&y.lo,x.hi&y.hi);
+                else if (op === 0x84) res = I64(x.lo|y.lo,x.hi|y.hi);
+                else if (op === 0x85) res = I64(x.lo^y.lo,x.hi^y.hi);
+                else if (op === 0x86) res = i64Shl(x,y.lo&63);
+                else if (op === 0x87) res = i64ShrS(x,y.lo&63);
+                else if (op === 0x88) res = i64ShrU(x,y.lo&63);
+                else if (op === 0x89) res = i64Rotl(x,y.lo&63);
+                else res = i64Rotr(x,y.lo&63);
+                stack.push(res); }
         }
         else if (op === 0x29 || (op >= 0x30 && op <= 0x35)) { const a = effAddr(stack.pop(), imm);
             const n = op === 0x29 ? 8 : (op <= 0x31 ? 1 : (op <= 0x33 ? 2 : 4)); checkRange(a, n);
-            let v = 0n; for (let bi = n - 1; bi >= 0; bi--) v = (v << 8n) | BigInt(mem[a + bi]);
-            if (op === 0x30) v = BigInt.asIntN(8, v); else if (op === 0x32) v = BigInt.asIntN(16, v);
-            else if (op === 0x34) v = BigInt.asIntN(32, v);
-            stack.push(BigInt.asIntN(64, v)); }
-        else if (op === 0x37 || (op >= 0x3c && op <= 0x3e)) { const v = BigInt.asUintN(64, toI64(stack.pop())), a = effAddr(stack.pop(), imm);
+            let lo=0,hi=0; for (let bi=0;bi<n;bi++){ if(bi<4) lo=(lo|(mem[a+bi]<<(bi*8)))|0; else hi=(hi|(mem[a+bi]<<((bi-4)*8)))|0; }
+            if (op===0x30) stack.push(i64FromI32((lo<<24)>>24));
+            else if (op===0x32) stack.push(i64FromI32((lo<<16)>>16));
+            else if (op===0x34) stack.push(i64FromI32(lo));
+            else stack.push(I64(lo,hi)); }
+        else if (op === 0x37 || (op >= 0x3c && op <= 0x3e)) { const v = toI64(stack.pop()), a = effAddr(stack.pop(), imm);
             const n = op === 0x37 ? 8 : (op === 0x3c ? 1 : (op === 0x3d ? 2 : 4)); checkRange(a, n);
-            for (let bi = 0; bi < n; bi++) mem[a + bi] = Number((v >> BigInt(bi * 8)) & 255n); }
+            for (let bi = 0; bi < n; bi++) mem[a + bi] = bi<4 ? ((v.lo>>>(bi*8))&0xff) : ((v.hi>>>((bi-4)*8))&0xff); }
         else if (op === 0xa7) stack.push(toI32(stack.pop()));
-        else if (op === 0xac) stack.push(BigInt(toI32(stack.pop())));
-        else if (op === 0xad) stack.push(BigInt(toI32(stack.pop()) >>> 0));
-        else if (op === 0xc2) stack.push(BigInt.asIntN(8, toI64(stack.pop())));
-        else if (op === 0xc3) stack.push(BigInt.asIntN(16, toI64(stack.pop())));
-        else if (op === 0xc4) stack.push(BigInt.asIntN(32, toI64(stack.pop())));
+        else if (op === 0xac) stack.push(i64FromI32(toI32(stack.pop())));
+        else if (op === 0xad) stack.push(i64FromU32(toI32(stack.pop())));
+        else if (op === 0xc2) { const x=toI64(stack.pop()); stack.push(i64FromI32((x.lo<<24)>>24)); }
+        else if (op === 0xc3) { const x=toI64(stack.pop()); stack.push(i64FromI32((x.lo<<16)>>16)); }
+        else if (op === 0xc4) { const x=toI64(stack.pop()); stack.push(i64FromI32(x.lo)); }
         else if (op === 0xc0) { const x = toI32(stack.pop()); stack.push((x << 24) >> 24); }
         else if (op === 0xc1) { const x = toI32(stack.pop()); stack.push((x << 16) >> 16); }
         else throw new Error("wasm指令不支持0x" + op.toString(16));
@@ -1276,7 +1299,7 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
     }
     normalize(frames[0].height, frames[0].arity);
     const out = [];
-    for (let i = 0; i < resultArity; i++) out.push(typeof stack[i] === 'bigint' ? stack[i] : stack[i] | 0);
+    for (let i = 0; i < resultArity; i++) out.push((stack[i]&&typeof stack[i]==='object')?stack[i]:(stack[i]|0));
     return out;
 }
 
@@ -1344,14 +1367,14 @@ function extractFingerprintV5(js) {
 function fingerprintV5Seed(values) {
     let h = 0x811c9dc5 | 0;
     for (let i = 0; i < values.length; i++) {
-        h = Math.imul(h ^ values[i], 16777619);
+        h = imul32(h ^ values[i], 16777619);
         h = (h << 13) | (h >>> 19);
     }
     return h | 0;
 }
 function fingerprintV5Step(values, index, state) {
     const magic = values[((index % values.length) + values.length) % values.length];
-    const mixed = Math.imul(state, 16777619) ^ magic ^ Math.imul(index, 1013904223);
+    const mixed = imul32(state, 16777619) ^ magic ^ imul32(index, 1013904223);
     return ((mixed << 7) | (mixed >>> 25)) | 0;
 }
 function extractAtobWasmB64(js) {
@@ -1797,14 +1820,15 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         sessionStorage: session, top: {}, self: null
     };
     windowObj.self = windowObj;
-    const runner = eval("(function(window,document){" + code + "\n;return (typeof __==='function')?__:null;})");
-    const fn = runner(windowObj, documentObj);
+    const mathObj = {}; for (const mk in Math) mathObj[mk] = Math[mk]; mathObj.imul = imul32;
+    const runner = eval("(function(window,document,Math){" + code + "\n;return (typeof __==='function')?__:null;})");
+    const fn = runner(windowObj, documentObj, mathObj);
     if (!fn) throw new Error("完整性JS无__函数");
     fn();
     const ckey = captured.msg && captured.msg.ckey ? String(captured.msg.ckey) : "";
     const vkey = session._v.vkey ? String(session._v.vkey) : "";
-    if (!/^[0-9a-f]{40}$/i.test(ckey)) throw new Error("沙箱ckey格式异常 len=" + ckey.length);
-    if (vkey.charAt(0) !== "{") throw new Error("沙箱vkey格式异常 len=" + vkey.length);
+    if (!/^[0-9a-f]{40}$/i.test(ckey)) throw new Error("沙箱ckey格式异常 len=" + ckey.length + " ckey16=" + ckey.slice(0,16) + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt) + " imul=" + (typeof Math.imul));
+    if (vkey.charAt(0) !== "{") throw new Error("沙箱vkey格式异常 len=" + vkey.length + " ckey16=" + ckey.slice(0,16) + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt));
     return {ckey: ckey.toLowerCase(), vkey: vkey};
 }
 
@@ -1867,7 +1891,7 @@ function jsonDecryptVideoUrl(ciphertext, hostName) {
         let sum = 0;
         for (let i = 0; i < 17; i++) sum += Math.abs((host.charCodeAt(i) & 0xff) - PREFIX.charCodeAt(i));
         let h = 0x811c9dc5 | 0;
-        for (let i = 17; i < host.length; i++) h = Math.imul(h ^ (host.charCodeAt(i) & 0xff), 16777619);
+        for (let i = 17; i < host.length; i++) h = imul32(h ^ (host.charCodeAt(i) & 0xff), 16777619);
         const hu = (h >>> 0) % 65521;
         let p = 1;
         for (let j = 0; j < 9; j++) p = (p * ((hu - K9[j] + 65521) % 65521)) % 65521;
@@ -2107,9 +2131,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v9</title></head>" +
+        "<title>NO视频诊断·v10</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v9</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v10</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2234,15 +2258,15 @@ const logic = {
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             // v4 诊断线路：多集时加第二条「诊断」线路，集 id mode 换 D3、
-            // 集名带 诊断·v9；点诊断集只跑直解，失败原因直接显示出来。
+            // 集名带 诊断·v10；点诊断集只跑直解，失败原因直接显示出来。
             const diagEps = [];
             eps.forEach(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M9|") !== 0) return;
-                diagEps.push(epName.replace(/·v9$/, "") + "诊断·v9$D9|" + epId.slice(3));
+                if (epId.indexOf("M10|") !== 0) return;
+                diagEps.push(epName.replace(/·v10$/, "") + "诊断·v10$D10|" + epId.slice(4));
             });
             const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
             const playUrl = diagEps.length
@@ -2253,9 +2277,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v9") : "v9",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v10") : "v10",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v9】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v10】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2322,7 +2346,7 @@ const logic = {
             directErrs.join("\n");
 
         // 诊断集：只跑直解，失败把原因显示出来，不回退嗅探、不死等
-        if (mode === "D9" || mode === "D8" || mode === "D7") {
+        if (mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
             return diagPlayResult(diagText);
         }
         lastDiag = diagText + "\n已回退 v1 页嗅探";
