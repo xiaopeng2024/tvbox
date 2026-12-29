@@ -16,7 +16,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 ## 直播（2026-12-30 新增）
 
-主直播改为自托管 `live.txt`（2026-12-30 清洗版：由 junhong044 + lhw828 候选 827 条逐条实测，431 条 m3u8 200 #EXTM3U，保留 288 线路（2026-12-30 按要求删央视组带 ntv/iptvorg/vbsky 后缀频道 19 条），每频道最多 3 线、https/快线优先，央视组 CCTV1 第一；去掉更新时间/github/测试频道。体育组候选未通过实测未保留）。config lives 为标准格式（type:0 + playerType:1 + ua okhttp/3.15 + epg + logo）：直播（自托管 live.txt，config 内锁定 commit 防 jsDelivr @main 缓存）+ 直播备用（junhong044 上游）。真机此前只显示壳内置测试频道黑屏，待验新版。
+主直播改为自托管 `live.txt`（2026-12-30 清洗版：由 junhong044 + lhw828 候选 827 条逐条实测，431 条 m3u8 200 #EXTM3U，保留 288 线路（2026-12-30 按要求删央视组带 ntv/iptvorg/vbsky 后缀频道 19 条），每频道最多 3 线、https/快线优先，央视组 CCTV1 第一；去掉更新时间/github/测试频道。体育组候选未通过实测未保留）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。此前 playerType:1+epg/logo+lives 在前真机获取不到直播，待验饭太硬格式版。
 
 ## 源列表（8 个，更新于 2026-12-30）
 
