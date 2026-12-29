@@ -12,15 +12,15 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
 
-配置带 `sites`（12 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
+配置带 `sites`（13 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
 
 ## 直播（2026-12-30 新增）
 
 主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 460 频道/707 线路（2026-12-30 按要求删虎牙一起看组 37 频道/37 线路）、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
 
-## 源列表（11 个，更新于 2026-12-30）
+## 源列表（13 个，更新于 2026-12-30）
 
-加载顺序：美剧窝第一，多乐影院第二，看片狂人第三，拾光影视第四，低端影视第五，爱追剧影视第六，番茄酱影视第七，奈菲影视第八，4K影视第九，NO视频第十，厂长资源第十一，苹果影视第十二（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
+加载顺序：剧圈圈在线第一，美剧窝第二，多乐影院第三，看片狂人第四，拾光影视第五，低端影视第六，爱追剧影视第七，番茄酱影视第八，奈菲影视第九，4K影视第十，NO视频第十一，厂长资源第十二，苹果影视第十三（新源默认优先显示）。追影已于 2026-12-30 按用户要求删除。
 
 切源/搜索预算（2026-12-29）：四源 searchContent 总预算 5 秒封顶，quickSearch（切源）失败回空列表让面板打开（厂长三条搜索路径共享 deadline、NO视频 CF 镜像轮换封顶、苹果双域名 deadline），普通搜索失败仍回诊断。
 
@@ -28,6 +28,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
+| 剧圈圈在线 | `js/jqqzx.js` | jqqzx.me（备用 jqqzx.one），MacCMS；大类 电影/剧集/综艺/动漫 + 类型/地区/年份/排序筛选嵌套（vodshow）；搜索走 suggest 接口（vodsearch 有验证码）；播放 player_aaaa -> /jx/api.php 两套前端解密出 m3u8，备用线排前、蓝光线降级；2026-12-30 新增实测分类 p1/p2 各40不同、筛选、搜索「问心」2条、详情7线、备用线解密出链、封面200；播放 CDN 对此出口 403/404 起播待真机。 |
 | 拾光影视 | `js/time1080.js` | tv.time1080.xyz，CatVod JS 源；大类 电影/电视剧/动漫/综艺/短剧（首页热榜五频道，40条/页）+ 来源筛选（全部/巨量/官采）；home/homeVod 静态零请求；封面走本站 poster_proxy；搜索聚合巨量+官采双采集源；热榜详情按片名聚合双源同名结果，巨量直链 m3u8 置顶、官采官方页走站点解析器 jx.lxyy.club 嗅探备用；search≤4.5s、player≤9.5s、identity+乱码重试、旧壳串行。2026-12-30 新增：旧壳 harness（无atob）真实站点实测电影 p1/p2 各40条不同、电视剧40条、搜索「问心」35条、热榜详情双线（巨量+官采·优酷）、搜索详情巨量6集、封面200 webp、苹果 home 回归8类；巨量 CDN（jimaoys）对此出口 403、解析器接口此出口超时，播放起播未在此验证、待真机（国内网络）验证，播不了切官采线。 |
 | 低端影视 | `js/ddys.js` | ddys.io，CatVod JS 源；大类 电影/剧集/综艺/动漫 + 排序（最新更新/豆瓣评分/近期热门）/分类/地区/年份筛选嵌套（站点单维路径，组合时按分类>地区>年份>排序取一）；home 静态零请求；搜索 `/search?q=`；详情多播放源全放（播放源1/2/3…），选集直链 m3u8 parse:0+Referer，播放前探活、失效线路（403/404）快速失败提示切备用；主域 ddys.io 在此出口 Cloudflare 403，备用镜像 dduanys.lol/.homes/.beauty 自动切换（ddys.io 放最后）；封面 img.dduanys.* 直链。2026-12-30 新增：双壳 harness 真实站点（镜像）实测电影第1/2页各24条不同、分类筛选、豆瓣评分排序、搜索「问心」8条、详情《问心》2线各38集/《火箭人》3线、播放源2/3 m3u8 200 分片206、封面200 webp、苹果影视 home 回归；部分旧线路 CDN 403/404（站点自身失效）已探活拦截。2026-12-30 v2 加载优化（真机慢/无数据）：镜像按实测速度排序 beauty>homes>lol（ddys.io 最后短超时）、单镜像限时 2.8/2.2s、失败镜像冷却 60s 跳过、记住好镜像、分类总预算 6s/搜索 3.5s/主页 3.5s、列表页缓存 2 分钟（主页与电影类复用秒开）、封面统一最快域名 img.dduanys.beauty 直链（代理预取实测抢带宽更慢已弃）、诊断标题带阶段+错误、备注带各镜像耗时；旧壳 harness 真实镜像计时：主页 706ms、电影 p1 缓存 0ms、p2 1216ms 各24条不同、搜索 719ms 8条、详情 867ms 3线、播放源2 m3u8 200 分片200、封面200。2026-12-30 v3 再优化（真机仍卡/点播放卡死）：镜像异步竞速（壳全局 http OkHttp 并行、700ms 对冲启动第二镜像、首个有效响应胜出、按实测耗时记住最快镜像，无异步 http 才串行短超时兜底，慢镜像模拟 4s→1.0s、下一类 0.3s）；详情解析只切 h1 后 12KB+播放源区 80KB 不再全页 stripTags；详情后台并行探活各线路首集不阻塞，点播优先已探活最快线路、选中线失效自动切同集备用（实测《火箭人》线1 404 自动切最快活线约0.8s、探活后零等待），未探活并行竞速探活封顶1.5s、探活不确定直接 parse:0 不再同步堵播放页，中文路径百分号编码；真实镜像 harness 主页/分类p1p2/筛选/搜索/详情/播放/死线快速失败/proxy 全过且同步 req 零调用，待真机验证。2026-12-30 v5 紧急防卡（排第一进 app 卡几分钟）：homeVod 改零请求秒回（只回缓存/空），raceHosts 加 JS 硬截止（壳不认 timeout 也不挂），ddys.io 独占先发 1.5s 后对冲镜像竞速，分类总封顶 6s、quickSearch 3s 回空、探活硬封顶；模拟全挂分类 6.0s 出诊断、ddys 挂镜像 2.1s 胜出 24 条、p2 不同、搜索 8 条。2026-12-30 v6 抓包对齐（用户 ProxyPin 包：TVBox Windows Chrome136 无 sec-ch 无 cookie 被 ddys.io CF403 Attention Required，网页 Android Chrome159 Mobile+sec-ch-ua/platform/mobile+Sec-Fetch navigate+全 Accept+PHPSESSID 为 200，cookie 无 cf_clearance）：全请求改安卓浏览器画像（直达 none/document 与 same-origin/empty 两画像，ddys.io 403 自动换画像重试），Set-Cookie 现取存 cookie jar 后续回带（不写死抓包值），播放/探活头同步安卓画像；前一 host 快速失败立即启动下一镜像不等对冲。模拟 harness 403换画像+cookie回带 24 条，真实镜像分类 p1/p2 各24不同、搜索8条、详情、播放 playlist 200、封面200；本出口 ddys.io 仍 CF403（IP 层），主域真机待验。2026-12-30 v7 二次抓包（app 安卓画像仍 CF403、抓包只有 ddys 一条无镜像）：根因是旧壳 http() 同步返回时失败在 raceHosts 初始化中途触发、下一镜像启动函数未注册抛错，镜像永不发；改 ddys+全部镜像一开始全并行竞速首个有效胜出、同步返回值当结果、冷却不排除镜像、直达画像去 Referer+全 Accept-Encoding（乱码换 gzip 重试）、硬截止+诊断 attempts。harness 同步/同步抛错/异步三模式均镜像触发出 24 条（v6 同步模式复现只发 ddys 一条失败），真实镜像 beauty/homes/lol 200、搜索有结果；ddys.io 主域真机是否过 CF 待验，镜像兜底应可出数据。2026-12-30 v8 Gemini 方法论（用户手动推入）：手动 Accept-Encoding br/zstd/gzip 会关掉 OkHttp 透明解压致 200 乱码误判无内容，改默认 identity+乱码检测+省略 AE 重试；isLegacy 分流（新壳并行竞速、旧壳串行短超时不探活）；镜像优先、封面保留原图床、idxMap 稳定排序、解析容错、lastAttempts 诊断。旧壳同步 harness 实测分类 p1/p2 各24不同、搜索8条、详情多线、封面原镜像域名200、乱码重试触发；抽样播放线站点失效404。NO视频同步清掉手动 gzip 头改 identity。 |
 | 爱追剧影视 | `js/azj66.js` | azj66.com，CatVod JS 源（MacCMS）；大类 电影/电视剧/综艺/动漫片/短剧 + 类型/剧情/地区/语言/年份/排序筛选嵌套（短剧仅类型+排序，对齐站点）；home 静态零请求；搜索 `/vodsearch/{wd}----------{page}---.html`；详情多线路（线路2置顶，线路1/线路3备用）；播放页 player_aaaa 直链 m3u8，Referer 按站点解析域名；playerContent 9.5s预算。2026-12-30 新增：双壳 harness 真实站点实测电影第1/2页各72条不同、组合筛选（动作片+大陆+2025+人气）、短剧子类、搜索「渡君」2条、详情3线各6集、线路2播放 m3u8 200 分片206、封面200；线路1/线路3直链在此出口 403/404（疑 CDN 出口拦截）未验起播，待真机验证。 |

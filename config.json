@@ -1,6 +1,16 @@
 {
   "sites": [
     {
+      "key": "jqqzx",
+      "name": "剧圈圈在线",
+      "type": 3,
+      "api": "./js/jqqzx.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
       "key": "mjwo",
       "name": "美剧窝",
       "type": 3,
