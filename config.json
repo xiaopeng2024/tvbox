@@ -1,6 +1,16 @@
 {
   "sites": [
     {
+      "key": "time1080",
+      "name": "拾光影视",
+      "type": 3,
+      "api": "./js/time1080.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
       "key": "ddys",
       "name": "低端影视",
       "type": 3,
