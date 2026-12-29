@@ -16,7 +16,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 ## 直播（2026-12-30 新增）
 
-主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 497 频道/744 线路、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/虎牙一起看37/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
+主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 460 频道/707 线路（2026-12-30 按要求删虎牙一起看组 37 频道/37 线路）、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
 
 ## 源列表（8 个，更新于 2026-12-30）
 
