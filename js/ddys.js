@@ -1,17 +1,26 @@
-// 低端影视 ddys.io TVBox JS 源 v2 (2026-12-30 真机加载慢/无数据优化)
+// 低端影视 ddys.io TVBox JS 源 v3 (2026-12-30 真机仍卡/点播放卡死优化)
+// v3: 镜像异步竞速(壳全局 http OkHttp 并行, 有 setTimeout 时 700ms 对冲启动第二镜像,
+//     首个有效响应胜出, 按实测耗时记住最快镜像; 无异步 http 才串行短超时兜底);
+//     详情解析只切 h1 后 12KB + 播放源区 80KB, 不再全页 stripTags(170KB);
+//     详情返回后后台并行探活各线路首集(不阻塞), 点播优先返回已探活最快线路
+//     (选中线路已失效自动切同集备用线路), 未探活时并行竞速探活封顶 1.5s,
+//     探活不确定直接 parse:0 不再同步 req 堵死播放页; 中文路径百分号编码
 // 大类 电影/剧集/综艺/动漫, 排序/分类/地区/年份筛选嵌套(站点单维路径, 组合时按 分类>地区>年份>排序 取一)
 // 主域 ddys.io 对本出口 Cloudflare 403, 备用镜像 dduanys.lol/.homes/.beauty 实测 200 自动切换, ddys.io 放最后
 // 播放: 详情页 switchSource 内嵌直链 m3u8(ep$ url#...), 多播放源全放, parse:0 + Referer
 //   部分旧线路 CDN 403/404(站点自身失效), 切备用播放源; 封面 img.dduanys.* 直链 200 无防盗链
 // 规矩: 静态零请求home / pagecount=999 / 失败诊断项 / search≤5s quick回空 / player≤10s
-import {dual, httpFull} from "../lib/dual.js";
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 // 实测镜像速度 beauty .85s < homes .98s < lol 1.24s, 最快优先; ddys.io CF403 放最后短超时
 const HOSTS = ["https://dduanys.beauty", "https://dduanys.homes", "https://dduanys.lol", "https://ddys.io"];
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const DOC_HEADERS = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Connection": "keep-alive"};
 let goodHost = HOSTS[0];
-const badUntil = {}; // host -> 冷却到期时间, 失败镜像 60s 内跳过(全坏时才重试)
+const badUntil = {}; // host -> 冷却到期时间, 失败镜像 30s 内跳过(全坏时才重试)
+const hostMs = {}; // host -> 实测耗时 EMA, 按此排序优先最快镜像
+const lineAlt = {}; // 播放 url -> 同集其它线路 url 列表(详情时登记)
+const probeCache = {}; // 播放 url -> {t, ok, dead, ms} 探活结果
 const pageCache = {}; // path -> {t, html, host} 列表页缓存 2 分钟, 主页/分类/搜索复用秒开
 let lastAttempts = "";
 const CLASSES = [
@@ -48,45 +57,151 @@ function pageResult(list, pg) {
     const full = list.length >= 24;
     return {page: pg, pagecount: full ? 999 : pg, limit: 24, total: full ? 999 * 24 : (pg - 1) * 24 + list.length, list: list};
 }
+function rankedHosts() {
+    const now = Date.now();
+    let hosts = HOSTS.slice().sort(function (a, b) {
+        const ma = hostMs[a] != null ? hostMs[a] : 400 + HOSTS.indexOf(a) * 300;
+        const mb = hostMs[b] != null ? hostMs[b] : 400 + HOSTS.indexOf(b) * 300;
+        return ma - mb;
+    });
+    const fresh = hosts.filter(function (h) { return !(badUntil[h] > now); });
+    if (fresh.length) hosts = fresh;
+    return hosts;
+}
+function noteHost(host, ms, ok) {
+    if (ok) {
+        hostMs[host] = hostMs[host] != null ? Math.round(hostMs[host] * 0.5 + ms * 0.5) : ms;
+        delete badUntil[host];
+    } else {
+        hostMs[host] = Math.max(hostMs[host] || 0, 4000);
+        badUntil[host] = Date.now() + 30000;
+    }
+}
+// 异步请求: 旧壳用全局 http()(OkHttp 线程池并行, 不堵 QuickJS executor),
+// 新壳用 dual httpFull(net.req 异步)。无异步通道返回 null, 调用方串行兜底。
+function asyncHttp(url, options) {
+    try {
+        if (isLegacy()) {
+            const g = globalThis.http;
+            if (typeof g !== "function") return null;
+            const p = g(url, options);
+            if (!p || typeof p.then !== "function") return null;
+            return p.then(function (res) {
+                if (typeof res === "string") return {code: 200, content: res};
+                return {code: res && res.code != null ? Number(res.code) : 200,
+                    content: res && res.content != null ? String(res.content)
+                        : (res && res.body != null ? String(res.body) : "")};
+            });
+        }
+        return httpFull(url, options);
+    } catch (e) { return null; }
+}
+function validPage(r, path) {
+    if (!r) return "无响应";
+    if (r.code >= 400) return "HTTP " + r.code;
+    if (!r.content || r.content.length < 500) return "空响应 len=" + (r.content || "").length;
+    if (r.content.indexOf("movie-card") < 0 && r.content.indexOf("switchSource") < 0 &&
+        path.indexOf("/search") !== 0) return "无内容标记";
+    return "";
+}
+// 一波竞速: hosts[0] 立即发, hosts[1] 对冲 700ms 后发(无 setTimeout 则同时发),
+// 首个有效响应胜出; 全部失败才 reject。慢/挂镜像不再串行堵住加载。
+function raceHosts(hosts, path, timeoutMs, attempts) {
+    return new Promise(function (resolve, reject) {
+        let settled = false, started = 0, failed = 0, lastErr = null, timer = null;
+        function maybeDone() {
+            if (!settled && failed >= hosts.length) { settled = true; reject(lastErr || new Error("请求失败")); }
+        }
+        function start(i) {
+            if (settled || i >= hosts.length || started > i) return;
+            started = i + 1;
+            const host = hosts[i], t0 = Date.now();
+            const p = asyncHttp(host + path, {headers: DOC_HEADERS, timeout: timeoutMs});
+            if (!p) { // 无异步通道: 记失败, 外层串行兜底
+                attempts.push(host.replace("https://", "") + " 无异步");
+                failed++; lastErr = new Error("无异步http"); maybeDone(); return;
+            }
+            p.then(function (r) {
+                const ms = Date.now() - t0;
+                const bad = validPage(r, path);
+                attempts.push(host.replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
+                if (bad) {
+                    noteHost(host, ms, false); failed++;
+                    lastErr = new Error(bad + " " + host);
+                    if (timer) { clearTimeout(timer); timer = null; }
+                    start(i + 1); maybeDone(); return;
+                }
+                noteHost(host, ms, true);
+                if (!settled) {
+                    settled = true;
+                    if (timer) clearTimeout(timer);
+                    resolve({html: r.content, host: host, t: Date.now(), ms: ms});
+                }
+            }, function (e) {
+                const ms = Date.now() - t0;
+                attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
+                noteHost(host, ms, false); failed++;
+                lastErr = e;
+                if (timer) { clearTimeout(timer); timer = null; }
+                start(i + 1); maybeDone();
+            });
+        }
+        start(0);
+        if (hosts.length > 1) {
+            if (typeof setTimeout === "function") timer = setTimeout(function () { start(1); }, 700);
+            else start(1);
+        }
+    });
+}
 async function fetchPage(path, budgetMs, useCache) {
     if (useCache) {
         const c = pageCache[path];
         if (c && Date.now() - c.t < 120000) { lastAttempts = "cache " + c.host; return c; }
     }
-    const deadline = Date.now() + (budgetMs || 7000);
-    const now = Date.now();
-    let hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
-    const fresh = hosts.filter(function (h) { return !(badUntil[h] > now); });
-    if (fresh.length) hosts = fresh;
+    const deadline = Date.now() + (budgetMs || 6000);
+    const hosts = rankedHosts();
     const attempts = [];
-    let lastErr = null;
-    for (let i = 0; i < hosts.length; i++) {
+    const waves = [hosts.slice(0, 2), hosts.slice(2)];
+    let lastErr = null, asyncOk = true;
+    for (let w = 0; w < waves.length; w++) {
+        if (!waves[w].length) continue;
         const remain = deadline - Date.now();
-        if (remain < 600) break;
-        // 单镜像限时: 好镜像 3.2s, 其余 2.6s, ddys.io(CF) 1.6s; 不让一个慢镜像吃满预算
-        let cap = hosts[i] === goodHost ? 2800 : 2200;
-        if (hosts[i].indexOf("ddys.io") >= 0) cap = 1600;
-        const t0 = Date.now();
+        if (remain < 700) break;
         try {
-            const r = await httpFull(hosts[i] + path, {
-                headers: DOC_HEADERS, timeout: Math.max(600, Math.min(remain, cap))
-            });
-            const ms = Date.now() - t0;
-            attempts.push(hosts[i].replace("https://", "") + " " + r.code + "/" + ms + "ms");
-            if (r.code >= 400) throw new Error("HTTP " + r.code + " " + hosts[i] + " " + ms + "ms");
-            if (!r.content || r.content.length < 500) throw new Error("空响应 len=" + (r.content || "").length + " " + hosts[i]);
-            if (r.content.indexOf("movie-card") < 0 && r.content.indexOf("switchSource") < 0 && path.indexOf("/search") !== 0)
-                throw new Error("无内容标记 " + hosts[i]);
-            goodHost = hosts[i];
-            delete badUntil[hosts[i]];
-            lastAttempts = attempts.join(" > ");
-            const out = {html: r.content, host: hosts[i], t: Date.now()};
+            const out = await raceHosts(waves[w], path,
+                Math.max(700, Math.min(remain, w === 0 ? 3500 : 2500)), attempts);
+            goodHost = out.host;
+            lastAttempts = attempts.join(" > ") + " 胜出" + out.host.replace("https://", "") + "/" + out.ms + "ms";
             if (useCache) pageCache[path] = out;
             return out;
         } catch (e) {
-            if (attempts.length === i) attempts.push(hosts[i].replace("https://", "") + " ERR/" + (Date.now() - t0) + "ms");
-            badUntil[hosts[i]] = Date.now() + 60000;
             lastErr = e;
+            if (/无异步http/.test(errText(e))) { asyncOk = false; break; }
+        }
+    }
+    if (!asyncOk) { // 串行兜底(无异步 http 的壳): 单镜像短超时 1.8s
+        for (let i = 0; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 600) break;
+            const t0 = Date.now();
+            try {
+                const r = await httpFull(hosts[i] + path,
+                    {headers: DOC_HEADERS, timeout: Math.max(600, Math.min(remain, 1800))});
+                const ms = Date.now() - t0;
+                const bad = validPage(r, path);
+                attempts.push(hosts[i].replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
+                if (bad) throw new Error(bad + " " + hosts[i]);
+                noteHost(hosts[i], ms, true);
+                goodHost = hosts[i];
+                lastAttempts = attempts.join(" > ");
+                const out = {html: r.content, host: hosts[i], t: Date.now(), ms: ms};
+                if (useCache) pageCache[path] = out;
+                return out;
+            } catch (e) {
+                if (attempts.length <= i) attempts.push(hosts[i].replace("https://", "") + " ERR/" + (Date.now() - t0) + "ms");
+                noteHost(hosts[i], Date.now() - t0, false);
+                lastErr = e;
+            }
         }
     }
     lastAttempts = attempts.join(" > ");
@@ -119,30 +234,40 @@ function parseDetail(html, vid) {
     const h1 = /<h1[^>]*>([\s\S]*?)<\/h1>/.exec(html);
     let name = h1 ? stripTags(h1[1].split("<span")[0]) : vid;
     const cover = /<img[^>]+src="(https:\/\/img\.[^"]+)"[^>]*alt="[^"]*"/.exec(html);
-    const text = stripTags(html.replace(/<script[\s\S]*?<\/script>/g, " "));
+    // 只切 h1 后 12KB 解析元信息, 不全页 stripTags(详情页约 170KB, QuickJS 上卡)
+    const h1Idx = h1 ? h1.index : 0;
+    const text = stripTags(html.slice(h1Idx, h1Idx + 12000));
     const meta = /(\d{4})\s*·\s*([^·]{1,20}?)\s*·\s*([^\s]{1,30}?)(?:\s|豆瓣)/.exec(text);
     const director = /导演：\s*([^\s]+(?:\s*\/\s*[^\s]+)*?)\s+主演：/.exec(text);
     const actor = /主演：\s*(.+?)\s+(?:分享|剧情介绍)/.exec(text);
     const intro = /剧情介绍<\/h2>[\s\S]*?<div class="prose[^"]*">([\s\S]*?)<\/div>/.exec(html);
     // 播放源: switchSource(id, "ep$url#...", "m3u8") 按钮, 按 url 去重
     const lines = [], seenUrl = {};
+    const swIdx = html.indexOf("switchSource(");
+    const swHtml = swIdx >= 0 ? html.slice(swIdx, swIdx + 80000) : html;
     const re = /switchSource\(\d+,\s*(?:&quot;|")((?:\\.|[^"\\])*)(?:&quot;|"),\s*(?:&quot;|")([^"&]*)(?:&quot;|")\)'[^>]*>\s*([^<]+)/g;
     let m;
-    while ((m = re.exec(html))) {
+    while ((m = re.exec(swHtml))) {
         let raw = "";
         try { raw = JSON.parse('"' + m[1] + '"'); } catch (e) { continue; }
         if (!raw || seenUrl[raw]) continue;
         seenUrl[raw] = 1;
         const label = decode(m[3]) || ("播放源" + (lines.length + 1));
-        const eps = [];
+        const eps = [], rawEps = [];
         raw.split("#").forEach(function (part) {
             const i = part.indexOf("$");
-            if (i > 0) eps.push(part.slice(0, i).trim() + "$" + encodeURIComponent(part.slice(i + 1).trim()));
-            else if (/^https?:\/\//.test(part.trim())) eps.push("播放$" + encodeURIComponent(part.trim()));
+            if (i > 0) {
+                eps.push(part.slice(0, i).trim() + "$" + encodeURIComponent(part.slice(i + 1).trim()));
+                rawEps.push({name: part.slice(0, i).trim(), url: part.slice(i + 1).trim()});
+            } else if (/^https?:\/\//.test(part.trim())) {
+                eps.push("播放$" + encodeURIComponent(part.trim()));
+                rawEps.push({name: "播放", url: part.trim()});
+            }
         });
-        if (eps.length) lines.push({name: label, url: eps.join("#")});
+        if (eps.length) lines.push({name: label, url: eps.join("#"), rawEps: rawEps});
     }
     if (!lines.length) throw new Error("详情无在线播放源(可能只有网盘)");
+    registerLines(lines); // 登记同集备用线路 + 后台并行探活各线首集(不阻塞详情)
     return {
         vod_id: vid, vod_name: name, vod_pic: cover ? picDirect(cover[1]) : "",
         vod_year: meta ? meta[1] : "", vod_area: meta ? meta[2].trim() : "",
@@ -150,10 +275,54 @@ function parseDetail(html, vid) {
         vod_director: director ? director[1].trim() : "",
         vod_actor: actor ? actor[1].trim().slice(0, 300) : "",
         vod_content: intro ? stripTags(intro[1]).slice(0, 2000) : "",
-        vod_remarks: lines.length + "条线路",
+        vod_remarks: lines.length + "条线路" + (lastAttempts ? " · " + lastAttempts.slice(0, 80) : ""),
         vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
         vod_play_url: lines.map(function (l) { return l.url; }).join("$$$")
     };
+}
+
+// 播放线路探活: 只用异步 http 并行竞速, 绝不用同步 req 堵播放页。
+function probeUrl(url, timeoutMs) {
+    const cached = probeCache[url];
+    if (cached && Date.now() - cached.t < 300000) return Promise.resolve(cached);
+    const p = asyncHttp(url, {headers: {"User-Agent": UA, "Referer": goodHost + "/"}, timeout: timeoutMs || 3000});
+    if (!p) return Promise.resolve(null); // 无异步通道: 不探活, 直接播
+    const t0 = Date.now();
+    return p.then(function (r) {
+        const ms = Date.now() - t0;
+        const dead = r.code === 403 || r.code === 404 || r.code === 410;
+        const ok = r.code < 400 && /#EXTM3U/.test(r.content || "");
+        const out = {t: Date.now(), ok: ok, dead: dead, ms: ms, url: url};
+        if (ok || dead) probeCache[url] = out;
+        return out;
+    }, function () {
+        return {t: Date.now(), ok: false, dead: false, ms: Date.now() - t0, url: url};
+    });
+}
+function registerLines(lines) {
+    try {
+        const byEp = {};
+        lines.forEach(function (l) {
+            (l.rawEps || []).forEach(function (ep) {
+                if (!byEp[ep.name]) byEp[ep.name] = [];
+                if (byEp[ep.name].indexOf(ep.url) < 0) byEp[ep.name].push(ep.url);
+            });
+        });
+        Object.keys(byEp).forEach(function (name) {
+            byEp[name].forEach(function (u) {
+                lineAlt[u] = byEp[name].filter(function (x) { return x !== u; });
+            });
+        });
+        // 后台并行探活每条线首集(判 CDN 死活/速度), 点播时直接用结果
+        lines.slice(0, 4).forEach(function (l) {
+            const first = l.rawEps && l.rawEps[0];
+            if (first && /\.m3u8(\?|$)/i.test(first.url)) probeUrl(first.url, 3000);
+        });
+    } catch (e) {}
+}
+function encodePlayUrl(u) {
+    // 中文等非 ASCII 路径百分号编码, 防播放器卡死/请求失败
+    return String(u).replace(/[^\x00-\x7F]/g, function (c) { return encodeURIComponent(c); });
 }
 // 封面直链(实测 img.dduanys.beauty 最快 .64s, 代理预取反而抢带宽更慢, 不走代理);
 // 统一改写到最快封面域名, Glide 并行加载+磁盘缓存
@@ -192,7 +361,7 @@ const logic = {
         try {
             if (vid === "ddys-diag") throw new Error("诊断条目: 上一页请求失败, 见备注");
             if (!/^(movie|series|variety|anime)\/[a-z0-9][a-z0-9\-]*$/.test(vid)) throw new Error("详情id非法: " + vid);
-            const r = await fetchPage("/" + vid, 6000);
+            const r = await fetchPage("/" + vid, 6000, true);
             return {list: [parseDetail(r.html, vid)]};
         } catch (e) {
             const d = diagItem("详情", e);
@@ -219,17 +388,41 @@ const logic = {
             if (!/^https?:\/\/[^\s#]+\.(m3u8|mp4)(\?[^\s#]*)?$/i.test(url))
                 throw new Error("播放地址非法: " + url.slice(0, 120));
             const header = {"User-Agent": UA, "Referer": goodHost + "/"};
-            // 线路1常已失效(403/404): 先探活快速失败提示切备用, 探活超时/其它状态不拦截
-            if (/\.m3u8(\?|$)/i.test(url)) {
-                try {
-                    const r = await httpFull(url, {headers: header, timeout: 2500});
-                    if (r.code === 403 || r.code === 404 || r.code === 410)
-                        throw new Error("该播放源已失效 HTTP " + r.code);
-                } catch (e) {
-                    if (/已失效/.test(errText(e))) throw e;
-                }
+            const play = function (u) { return {parse: 0, jx: 0, url: encodePlayUrl(u), header: header}; };
+            if (!/\.m3u8(\?|$)/i.test(url)) return play(url);
+            const cands = [url].concat(lineAlt[url] || []);
+            // 已探活: 直接返回最快活线(选中线已失效自动切同集备用), 零等待
+            const knownOk = cands.filter(function (u) {
+                const c = probeCache[u]; return c && c.ok && Date.now() - c.t < 300000;
+            }).sort(function (a, b) { return probeCache[a].ms - probeCache[b].ms; });
+            if (knownOk.length) return play(knownOk[0]);
+            const chosenDead = probeCache[url] && probeCache[url].dead;
+            const unknown = cands.filter(function (u) { return !probeCache[u]; });
+            if (!unknown.length) {
+                if (chosenDead) throw new Error("各播放源均已失效");
+                return play(url);
             }
-            return {parse: 0, jx: 0, url: url, header: header};
+            // 未探活: 并行竞速探活, 首个活线胜出, 封顶约 1.5s 不卡播放页;
+            // 全部明确失效才报错, 探活不确定(超时/无异步)直接播选中线
+            const results = await new Promise(function (resolve) {
+                let done = false, settled = 0; const acc = [];
+                unknown.forEach(function (u) {
+                    probeUrl(u, 1500).then(function (r) {
+                        if (done) return;
+                        if (r && r.ok) { done = true; resolve([r]); return; }
+                        acc.push(r); settled++;
+                        if (settled >= unknown.length) { done = true; resolve(acc); }
+                    });
+                });
+            });
+            const alive = results.filter(function (r) { return r && r.ok; })
+                .sort(function (a, b) { return a.ms - b.ms; });
+            if (alive.length) return play(alive[0].url);
+            const allDead = cands.every(function (u) {
+                const c = probeCache[u]; return c && c.dead;
+            });
+            if (allDead) throw new Error("各播放源均已失效(403/404)");
+            return play(url);
         } catch (e) {
             return {parse: 0, jx: 0, url: "",
                 msg: "低端影视播放失败: " + errText(e) + "，请切备用播放源/换源"};
