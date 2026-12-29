@@ -1485,8 +1485,8 @@ const logic = {
 
             if (!groups.length) throw new Error("详情无播放列表（可能需登录/会员）");
             vod.vod_play_from = groups.map((g, i) =>
-                (tabNames[i] || ("线路" + (i + 1))).replace(/[$#]/g, " ")).join("$$$");
-            vod.vod_play_url = groups.map(g => g.join("#")).join("$$$");
+                (tabNames[i] || ("线路" + (i + 1))).replace(/[$#]/g, " ")).join("$$$") + "$$$备用嗅探";
+            vod.vod_play_url = groups.map(g => g.join("#")).join("$$$") + "$$$" + groups[0].join("#");
             return {list: [vod]};
         } catch (e) {
             const d = diagItem("详情", e);
@@ -1542,6 +1542,8 @@ const logic = {
             return {parse: 0, url: epId, header: {"User-Agent": UA_PC}};
 
         const safeEp = /^[A-Za-z0-9_=+-]+$/.test(epId) ? epId : encodeURIComponent(epId);
+        if (String(flag || "").indexOf("备用") >= 0)
+            return {parse: 1, jx: 0, url: (goodHost || HOSTS[0]) + "/v_play/" + safeEp + ".html", header: {"User-Agent": UA_PC, "Referer": (goodHost || HOSTS[0]) + "/"}};
         const playPath = "/v_play/" + safeEp + ".html";
         const r = await fetchPage(playPath);
         const html = r.html;
@@ -1564,7 +1566,7 @@ const logic = {
                 const ck = buildCookie(r.host);
                 const hdrs = {"User-Agent": UA_PC, "Referer": playPage};
                 if (ck) hdrs["Cookie"] = ck;
-                const ih = await http(src, {headers: hdrs});
+                const ih = await http(src, {headers: hdrs, timeout: 5000});
                 const um = ih.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
                 if (um) {
                     const u = um[1].replace(/\\\//g, "/");
