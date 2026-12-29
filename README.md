@@ -5,7 +5,7 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@d03d14dfe2a8d100f7791b3aecbca1849e156d67/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@1ec433bb7d5adcd6c10fa314dcb68e33a0e1b6ca/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
