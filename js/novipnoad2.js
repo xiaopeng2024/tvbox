@@ -1,12 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v11(环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M11·v11诊断D11)
-// v4（2026-12-29：v3 真机集名 E07·v3、地址
-// M3|ftn-1798331744|... 已证明新 JS 加载且 vid 正确——截图里的「l」其实是
-// 分隔符 | 渲染得像小写 L，vid 本体一直是对的。真失败是直解在 app 内失败、
-// 且回退的本地 proxy 预拉取嗅探（prepareProxiedPlayer）卡住：proxy HTML 的
-// origin/integrity JS 在 WebView 里跑不通。v4 删掉 proxy 嗅探回退，改为直走
-// 浏览器成功链的 v1 页嗅探；详情加第二条「诊断」线路（mode D5，只跑直解、
-// 失败把原因显示出来）；集 id mode 改 M4 + 集名/备注带 v4）
-// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull, isLegacy}，不修改 dual.js / aptv.js。
+// NO视频 novipnoad TVBox JS 源 v12(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M12·v12诊断D12)
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
@@ -23,7 +15,6 @@ const UA_VIA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, li
 const UA_IOS = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
 const UA_PC = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-// 显式请求 Accept-Encoding: identity，禁止 Cloudflare 下发壳无法解压的 br/zstd 压缩流
 const PROFILES = [
     {
         "User-Agent": UA_VIA,
@@ -303,10 +294,6 @@ async function requestOnce(host, path, prof, deadline) {
 }
 
 async function fetchPage(path, validator, preferCc) {
-    // preferCc（详情页）：用户抓的成功链全在 cc（www/player.novipnoad.cc，
-    // data-vid=ftn- 无引号、playInfo 只有 pkey）。分类先成功会把 goodHost
-    // 锁到 uk 等镜像，详情若先走 uk，markup/vid 形态可能与 cc 不一致
-    // （真机集 id 出现 Mlftn-...），故详情强制 cc 第一、其余镜像兜底。
     let hosts;
     if (preferCc) {
         hosts = [HOSTS[0]];
@@ -576,24 +563,11 @@ function safeUnencode(s) {
     if (!/%[0-9a-fA-F]{2}/.test(raw)) return raw;
     try { return decodeURIComponent(raw); } catch (e) { return raw; }
 }
-// pkey 本身是 URL 编码形态（base64 以 %3D 结尾）。若再 encodeURIComponent
-// 一次会变成 %253D，服务端解码后仍是 %3D，校验不过。故拼 query 前先解一层
-// 再编码，保证只编码一次、服务端解码结果与浏览器原样拼接一致。
 function encodeOnce(s) {
     return encodeURIComponent(safeUnencode(s));
 }
-// 真实详情源码（2026-12-29 用户 view-source，western/155383.html）：
-// window.playInfo={pkey:"Ht0...KN8%3D"} 只有 pkey、无 vid；选集按钮
-// <a class="multilink-btn ..." data-vid=ftn-1798438679>（无引号）E01，
-// E02 为 ftn-1798438682。vid 本体就是 ftn-<10位数字>，没有 l、没有 |token。
-// app 截图里的 M3lftn-... 是集 id M3|ftn-... 的分隔符 | 渲染得像小写 L，
-// vid 本体一直正确，不是多了一个 l。normalizeVid 只做兼容剥离（旧缓存/
-// 镜像的 l 前缀与 |token 后缀），绝不 invent l；正常提取逐字等于 data-vid。
 function normalizeVid(v) {
     const raw = safeUnencode(String(v || "").trim());
-    // 镜像变体兼容：data-vid 可能是 lftn-<digits>|<token>（带 l 前缀与
-    // |token 后缀），也可能是无引号/带引号的 ftn-<digits>。一律只取
-    // ftn-<digits> 本体，丢 l 与 |token 及其后一切。
     const m = /(?:^|[^a-z0-9])l?(ftn-\d+)/i.exec(raw);
     return m ? m[1].toLowerCase() : raw;
 }
@@ -633,11 +607,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         seen[v] = 1;
         let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        // v4：多集 mode 改 M5、集名带 ·v5，真机截图即可证明跑的是新 JS
-        // （播放地址显示 M5|ftn-...，| 渲染像小写 l 属正常）。
-        const mode = isSingle ? "S" : "M11";
-        if (!isSingle && cleanName.indexOf("v11") < 0) cleanName += "·v11";
-        // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
+        const mode = isSingle ? "S" : "M12";
+        if (!isSingle && cleanName.indexOf("v12") < 0) cleanName += "·v12";
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
@@ -655,10 +626,9 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         addEp(name, v, epPkey, false);
     }
 
-    // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v11") + "$" + (isSingle ? "S" : "M11") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v12") + "$" + (isSingle ? "S" : "M12") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1015,7 +985,6 @@ function decodeWasmFunc(mod, bodyIdx) {
     return decoded;
 }
 
-// QuickJS 兼容：Math.clz32/Math.trunc 在旧壳 QuickJS 上可能缺失，纯 JS 兜底
 function clz32(x) {
     x = x >>> 0;
     if (x === 0) return 32;
@@ -1043,7 +1012,6 @@ function wasmInvoke(mod, funcIdx, args, hostCb, stepCb, depth, state, importFns)
     const ops = dec.ops, imms = dec.imms, arities = dec.arities;
     const mem = mod.memory;
     const stack = [];
-    // kind: 0 block, 1 loop, 2 if, 3 function
     const frames = [{kind: 3, start: -1, elseIdx: -1, end: ops.length, arity: resultArity, height: 0}];
 
     function normalize(height, arity) {
@@ -1378,7 +1346,6 @@ function fingerprintV5Step(values, index, state) {
     return ((mixed << 7) | (mixed >>> 25)) | 0;
 }
 function extractAtobWasmB64(js) {
-    // atob('...') 或 atob('...' + '...' + ...) 分段拼接都认，逐段拼回完整 base64
     const head = /atob\s*\(/.exec(js);
     if (!head) return "";
     let rest = js.slice(head.index + head[0].length);
@@ -1407,13 +1374,10 @@ function splitTopPlus(expr){const parts=[];let cur="",q=null,depth=0;
  if(cur.trim())parts.push(cur);return parts;}
 function buildVarMap(js){
  const vars={},arrs={},nums={};
- // numeric assignments
  let m;const numRe=/(?:var|let|const|,|;)\s*([A-Za-z_$][\w$]*)\s*=\s*(\d+)\s*(?=[,;\)])/g;
  while((m=numRe.exec(js)))nums[m[1]]=parseInt(m[2],10);
- // string arrays
  const arrRe=/(?:var|let|const|,|;)\s*([A-Za-z_$][\w$]*)\s*=\s*\[((?:\s*(['"])((?:\\.|(?!\3)[^\\])*)\3\s*,?)+)\]/g;
  while((m=arrRe.exec(js)))arrs[m[1]]=stringLiterals(m[2]);
- // iterate assignments resolving concat of literals/idents/array-index
  for(let pass=0;pass<6;pass++){
   const asRe=/(?:var|let|const|,|;)\s*([A-Za-z_$][\w$]*)\s*=\s*([^;,]+)/g;
   while((m=asRe.exec(js))){
@@ -1459,42 +1423,35 @@ function tryTransformWasm(bytes){
  if(isWasmBytes(B))return B;
  const magic=[0,0x61,0x73,0x6d];
  function check(out){if(!out||!isWasmBytes(out)||out[4]!==1||out[5]!==0||out[6]!==0||out[7]!==0)return null;
-  // section structure: id 0..13 + LEB128 size fitting remaining, at least 2 sections
   let pos=8,secs=0;while(pos<out.length){const id=out[pos++];if(id>13)return null;let size=0,shift=0,byte;
    do{if(pos>=out.length)return null;byte=out[pos++];size|=(byte&0x7f)<<shift;shift+=7;if(shift>35)return null;}while(byte&0x80);
    if(pos+size>out.length)return null;pos+=size;secs++;}
   return secs>=1&&pos===out.length?out:null;}
  function mapAll(fn){const out=[];for(let i=0;i<B.length;i++)out.push(fn(B[i],i)&0xff);return check(out);}
  let r;
- // reversed bytes (+ then simple transforms below via recursion guard length same)
  const rev=B.slice().reverse(); if(isWasmBytes(rev))return rev;
- // nibble swap / not / rotate / bit-reverse
  r=mapAll(function(b){return ((b&0x0f)<<4)|((b>>4)&0x0f);});if(r)return r;
  r=mapAll(function(b){return ~b;});if(r)return r;
  for(let sft=1;sft<8;sft++){r=mapAll(function(b){return ((b<<sft)|(b>>(8-sft)))&0xff;});if(r)return r;
   r=mapAll(function(b){return ((b>>sft)|(b<<(8-sft)))&0xff;});if(r)return r;}
  r=mapAll(function(b){let x=0;for(let i=0;i<8;i++)x=(x<<1)|((b>>i)&1);return x;});if(r)return r;
- // xor/add/sub with index (seed from magic)
  for(let op=0;op<3;op++){
   const seed=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
   r=mapAll(function(b,i){const k=(seed^(i&0xff))&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
   r=mapAll(function(b,i){const k=(seed+i)&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
  }
- // CBC-like: prev ciphertext / prev plaintext, xor/add/sub, seed brute via magic byte0
  for(let mode=0;mode<2;mode++)for(let op=0;op<3;op++){
   const seed=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
   const out=[];let prev=seed;
   for(let i=0;i<B.length;i++){const o=(op===0?(B[i]^prev):op===1?(B[i]-prev):(B[i]+prev))&0xff;out.push(o);prev=mode===0?B[i]:o;}
   r=check(out);if(r)return r;
  }
- // rolling arithmetic keystream xor/add/sub solved from magic (any seed/step incl bf=176)
  for(let op=0;op<3;op++){
   const ks=[];for(let i=0;i<4;i++)ks.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
   const step=(ks[1]-ks[0])&0xff;
   if(((ks[0]+2*step)&0xff)!==ks[2]||((ks[0]+3*step)&0xff)!==ks[3])continue;
   r=mapAll(function(b,i){const k=(ks[0]+i*step)&0xff;return op===0?(b^k):op===1?(b-k):(b+k);});if(r)return r;
  }
- // LCG keystream k=(a*k+c)&255, seed from magic, brute a/c on first 4
  for(let op=0;op<3;op++){
   const k0=op===0?(B[0]^magic[0]):op===1?((B[0]-magic[0])&0xff):((magic[0]-B[0])&0xff);
   const need=[];for(let i=0;i<4;i++)need.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
@@ -1505,18 +1462,15 @@ function tryTransformWasm(bytes){
    r=check(out);if(r)return r;
   }
  }
- // single-byte xor/add/sub
  for(let k=0;k<256;k++){
   r=mapAll(function(b){return b^k;});if(r)return r;
   r=mapAll(function(b){return b-k;});if(r)return r;
   r=mapAll(function(b){return b+k;});if(r)return r;
  }
- // transforms on reversed bytes (rolling etc) - one level
  const rr=tryTransformWasmShallow(rev);if(rr)return rr;
  return null;
 }
 function tryTransformWasmShallow(B){
- // rolling + single byte on already-reversed array (avoid recursion loops)
  const magic=[0,0x61,0x73,0x6d];
  for(let op=0;op<3;op++){
   const ks=[];for(let i=0;i<4;i++)ks.push(op===0?(B[i]^magic[i]):op===1?((B[i]-magic[i])&0xff):((magic[i]-B[i])&0xff));
@@ -1536,7 +1490,6 @@ function tryResolvedWasm(str){
   const c=cands[ci];
   if(/^[A-Za-z0-9+/=_-]+$/.test(c)){
    try{const b=b64ToBytes(c.replace(/-/g,"+").replace(/_/g,"/"));const t=tryTransformWasm(b);if(t)return t;
-    // double base64: decoded bytes are ascii base64 again
     let inner="";for(let i=0;i<b.length;i++)inner+=String.fromCharCode(b[i]);
     inner=inner.replace(/\s+/g,"");
     if(inner.length>=100&&/^[A-Za-z0-9+/=]+$/.test(inner)){const b2=b64ToBytes(inner);const t2=tryTransformWasm(b2);if(t2)return t2;}
@@ -1552,11 +1505,9 @@ function extractResolvedWasm(js){
  for(let i=0;i<exprs.length;i++){
   const v=resolveExpr(exprs[i],map.vars,map.arrs,map.nums,0);
   if(v){const b=tryResolvedWasm(v);if(b)return b;
-   // atob result itself is transformed bytes string
    const raw=[];for(let j=0;j<v.length;j++)raw.push(v.charCodeAt(j)&0xff);
    const t=tryTransformWasm(raw);if(t)return t;}
  }
- // every long resolved var
  for(const k in map.vars){if(map.vars[k].length>=100){const b=tryResolvedWasm(map.vars[k]);if(b)return b;}}
  return null;
 }
@@ -1575,19 +1526,15 @@ function atobDiagInfo(js){
 
 function extractWasmBytes(js){
     js=String(js||"");
-    // 1) atob(...) 全部出现处（单段/拼接）
     let idx=0;
     while(true){const head=/atob\s*\(/.exec(js.slice(idx));if(!head)break;
         const sub=js.slice(idx+head.index);const b64=extractAtobWasmB64(sub);
         const b=b64&&tryB64Wasm(b64);if(b)return b;idx+=head.index+5;}
-    // 2) data:application/wasm;base64,
     let m=/data:application\/wasm;base64,([A-Za-z0-9+/=]+)/.exec(js);
     if(m){const b=tryB64Wasm(m[1]);if(b)return b;}
-    // 3) Uint8Array([...]) / 裸数组，首四字节须为魔数
     const arrRe=/(?:Uint8Array\s*\(\s*)?\[\s*0\s*,\s*97\s*,\s*115\s*,\s*109\s*,([\d\s,]+)\]/g;
     while((m=arrRe.exec(js))){const nums=[0,97,115,109].concat(m[1].split(",").map(function(x){return parseInt(x,10)&0xff;}).filter(function(x){return !isNaN(x);}));
         if(isWasmBytes(nums))return nums;}
-    // 4) 字符串字面量（含 'a'+'b' 拼接链）：长 base64 或 \x00asm 转义
     const litRe=/(['"])((?:\\.|(?!\1)[^\\])*)\1(?:\s*\+\s*(['"])((?:\\.|(?!\3)[^\\])*)\3)*/g;
     while((m=litRe.exec(js))){
         let joined=m[0].replace(/['"]\s*\+\s*['"]/g,"").slice(1,-1);
@@ -1603,9 +1550,7 @@ function extractWasmBytes(js){
         if(/^[A-Za-z0-9+/=\s]+$/.test(joined)){const b=tryB64Wasm(joined.replace(/\s+/g,""));if(b)return b;}
         const xb=tryXorWasm(unescapeLit(joined));if(xb)return xb;
     }
-    // 5) 字符串数组混淆
     const ab=extractStringArrayWasm(js);if(ab)return ab;
-    // 6) v7 变量拼接 atob(M2+uIZ+...) + 滚动变换
     const rb=extractResolvedWasm(js);if(rb)return rb;
     return null;
 }
@@ -1615,7 +1560,6 @@ function stringLiterals(js){const out=[];const re=/(['"])((?:\\.|(?!\1)[^\\])*)\
 function tryXorWasm(str){const raw=String(str||"");if(raw.length<100)return null;const k=raw.charCodeAt(0)&0xff;if(((raw.charCodeAt(1)&0xff)^k)!==0x61||((raw.charCodeAt(2)&0xff)^k)!==0x73||((raw.charCodeAt(3)&0xff)^k)!==0x6d)return null;const b=[];for(let i=0;i<raw.length;i++)b.push((raw.charCodeAt(i)&0xff)^k);return isWasmBytes(b)?b:null;}
 function tryStrWasm(str){if(!str||str.length<50)return null;let b=tryB64Wasm(String(str).replace(/\s+/g,""));if(b)return b;b=tryXorWasm(str);if(b)return b;const rev=String(str).split("").reverse().join("");return tryB64Wasm(rev.replace(/\s+/g,""));}
 function extractStringArrayWasm(js){
-    // var arr=['...','...']; atob(arr.join('')) / arr[i] 混淆：收集字符串数组拼装验魔数
     const arrRe=/\[((?:\s*(['"])((?:\\.|(?!\2)[^\\])*)\2\s*,?)+)\]/g;let m;
     while((m=arrRe.exec(js||""))){
         const parts=stringLiterals(m[1]);if(parts.length<2)continue;
@@ -1623,7 +1567,6 @@ function extractStringArrayWasm(js){
         b=tryStrWasm(parts.slice().reverse().join(""));if(b)return b;
         for(let i=0;i<parts.length;i++){b=tryStrWasm(parts[i]);if(b)return b;}
     }
-    // atob(variable) / atob(arr.join) 时变量赋值字面量
     const assignRe=/(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=\s*(['"])((?:\\.|(?!\2)[^\\])*)\2/g;
     while((m=assignRe.exec(js||""))){const b=tryStrWasm(unescapeLit(m[3]));if(b)return b;}
     return null;
@@ -1667,12 +1610,10 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     let code = String(integrityJs || "");
     const fnIdx = code.indexOf("function __");
     if (fnIdx >= 0) code = code.slice(fnIdx);
-    // 去掉 Instance native code 检查(沙箱 Instance 非原生)
     const htmlCut = code.search(/<\/(scr|body|html)|<!DOCTYPE|<html[\s>]/i);
     if (htmlCut >= 0) code = code.slice(0, htmlCut);
     code = code.replace(/}catch\(e\)\{\}\}\)\(\);/g, "}catch(e){throw e}})();");
     code = code.replace(/if\s*\(\s*Function\.prototype\.toString\.call\([\s\S]*?\)\.indexOf\([\s\S]*?\)\s*===\s*-1\s*\)\s*return\s*;/g, "");
-    // v11: 截获指纹数组引用(变量名随机,靠 =new Array(5) 定位),诊断带原始值
     code = code.replace(/([A-Za-z_$][\w$]*)\s*=\s*new Array\(5\)\s*;/,
         "$1=new Array(5);try{window.__fpArr=$1;}catch(e){}");
     let styleText = "";
@@ -1720,9 +1661,9 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     }
     function El(tag) {
         this.tagName = tag; this.children = []; this.style = {}; this.attrs = {};
-        this.className = ""; this._text = ""; this.parent = null; this.width = 0; this.height = 0;
+        this.className = ""; this._text = ""; this.parent = null; this.width = 0; this.height = 0; this._ow = null; this._oh = null; this._cw = null; this._ch = null;
     }
-    Object.defineProperty(El.prototype, "textContent", {
+    Object.defineProperty(El.prototype, "textContent", {configurable: true, enumerable: true,
         get: function () { return this._text; },
         set: function (v) { this._text = v; if (this.tagName === "style") styleText = String(v || ""); }
     });
@@ -1747,7 +1688,8 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         return c;
     };
     El.prototype.getContext = function () { return makeCtx(this.width || 64, this.height || 64); };
-    Object.defineProperty(El.prototype, "offsetWidth", {get: function () {
+    Object.defineProperty(El.prototype, "offsetWidth", {configurable: true, enumerable: true, set: function (v) { this._ow = v; }, get: function () {
+        if (this._ow !== null && this._ow !== undefined) return this._ow;
         let best = null;
         const re = /([^{}]+)\{width:(\d+)px!important;\}/g;
         let mm;
@@ -1758,6 +1700,50 @@ function deriveKeysSandbox(integrityJs, v1Url) {
             else if (sel === "." + this.className && best === null) best = w;
         }
         if (best !== null) return best;
+        if (this.parent && /display:grid/.test(this.parent.style.cssText || "")) {
+            const pcs = this.parent.style.cssText || "";
+            const vars = {};
+            let vm; const vre = /(--[\w-]+)\s*:\s*([\d.]+)px/g;
+            while ((vm = vre.exec(pcs))) vars[vm[1]] = parseFloat(vm[2]);
+            function subst(t) {
+                return String(t || "").replace(/var\(\s*(--[\w-]+)\s*\)/g, function (a, n) {
+                    return (vars[n] !== undefined ? vars[n] : 0) + "px";
+                });
+            }
+            function evalPx(t) {
+                t = subst(t).replace(/calc\(/g, "(").replace(/px/g, "");
+                if (!/^[\d.\s()+\-*\/]+$/.test(t)) return 0;
+                try { return Function("return (" + t + ")")() || 0; } catch (e) { return 0; }
+            }
+            const colsM = /grid-template-columns\s*:\s*([^;]+)/.exec(pcs);
+            if (colsM) {
+                const cols = []; let cur = "", depth = 0;
+                const cs = colsM[1].trim();
+                for (let i = 0; i < cs.length; i++) {
+                    const ch = cs[i];
+                    if (ch === "(") depth++;
+                    if (ch === ")") depth--;
+                    if (/\s/.test(ch) && depth === 0) { if (cur) { cols.push(cur); cur = ""; } }
+                    else cur += ch;
+                }
+                if (cur) cols.push(cur);
+                const idx = this.parent.children.indexOf(this);
+                if (idx >= 0 && idx < cols.length) {
+                    const col = cols[idx];
+                    if (/fr$/.test(col)) {
+                        const totalW = evalPx((pcs.match(/(?:^|;)width\s*:\s*([^;]+)/) || [])[1] || "0");
+                        let fixed = 0, frSum = 0;
+                        cols.forEach(function (c) {
+                            if (/fr$/.test(c)) frSum += parseFloat(c) || 0;
+                            else fixed += evalPx(c);
+                        });
+                        return frSum > 0 ? Math.round((totalW - fixed) * (parseFloat(col) || 0) / frSum) : 0;
+                    }
+                    return Math.round(evalPx(col));
+                }
+            }
+            return 0;
+        }
         if (this.parent && /display:flex/.test(this.parent.style.cssText || "")) {
             const W = parseFloat(((this.parent.style.cssText || "").match(/width:([\d.]+)px/) || [])[1] || 0);
             let fixed = 0, flexSum = 0;
@@ -1775,14 +1761,15 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         }
         return 0;
     }});
-    Object.defineProperty(El.prototype, "offsetHeight", {get: function () {
+    Object.defineProperty(El.prototype, "offsetHeight", {configurable: true, enumerable: true, set: function (v) { this._oh = v; }, get: function () {
+        if (this._oh !== null && this._oh !== undefined) return this._oh;
         const hm = (this.style.cssText || "").match(/height:([\d.]+)px/);
         return hm ? parseFloat(hm[1]) : (this.height || 0);
     }});
-    Object.defineProperty(El.prototype, "clientWidth", {get: function () { return this.offsetWidth; }});
-    Object.defineProperty(El.prototype, "clientHeight", {get: function () { return this.offsetHeight; }});
-    Object.defineProperty(El.prototype, "scrollWidth", {get: function () { return this.offsetWidth; }});
-    Object.defineProperty(El.prototype, "scrollHeight", {get: function () { return this.offsetHeight; }});
+    Object.defineProperty(El.prototype, "clientWidth", {configurable: true, enumerable: true, set: function (v) { this._cw = v; }, get: function () { return (this._cw !== null && this._cw !== undefined) ? this._cw : this.offsetWidth; }});
+    Object.defineProperty(El.prototype, "clientHeight", {configurable: true, enumerable: true, set: function (v) { this._ch = v; }, get: function () { return (this._ch !== null && this._ch !== undefined) ? this._ch : this.offsetHeight; }});
+    Object.defineProperty(El.prototype, "scrollWidth", {configurable: true, enumerable: true, set: function (v) { this._cw = v; }, get: function () { return this.clientWidth; }});
+    Object.defineProperty(El.prototype, "scrollHeight", {configurable: true, enumerable: true, set: function (v) { this._ch = v; }, get: function () { return this.clientHeight; }});
     const captured = {};
     const iframeEl = new El("iframe");
     iframeEl.contentWindow = {postMessage: function (msg) { captured.msg = msg; }};
@@ -1803,7 +1790,10 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     documentObj.documentElement.clientHeight = 720;
     function EventTarget() {}
     function NodeFn() {}
-    NodeFn.COMMENT_NODE = 8; NodeFn.TEXT_NODE = 3; NodeFn.DOCUMENT_NODE = 9; NodeFn.DOCUMENT_FRAGMENT_NODE = 11;
+    NodeFn.ELEMENT_NODE = 1; NodeFn.ATTRIBUTE_NODE = 2; NodeFn.TEXT_NODE = 3;
+    NodeFn.CDATA_SECTION_NODE = 4; NodeFn.ENTITY_REFERENCE_NODE = 5; NodeFn.ENTITY_NODE = 6;
+    NodeFn.PROCESSING_INSTRUCTION_NODE = 7; NodeFn.COMMENT_NODE = 8; NodeFn.DOCUMENT_NODE = 9;
+    NodeFn.DOCUMENT_TYPE_NODE = 10; NodeFn.DOCUMENT_FRAGMENT_NODE = 11; NodeFn.NOTATION_NODE = 12;
     function ElementFn() {}
     function HTMLDivElementFn() {}
     function StorageFn() {}
@@ -1841,7 +1831,7 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         });
         Object.keys(mod.memoryExports).forEach(function (name) {
             const memObj = {};
-            Object.defineProperty(memObj, "buffer", {get: function () {
+            Object.defineProperty(memObj, "buffer", {configurable: true, enumerable: true, set: function () {}, get: function () {
                 return (typeof Uint8Array !== "undefined") ? new Uint8Array(mod.memory) : mod.memory.slice();
             }});
             exportsObj[name] = memObj;
@@ -1857,7 +1847,6 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         const u = /^(https?:)\/\/([^\/]+)/.exec(v1Url || "");
         if (u) { loc.protocol = u[1]; loc.host = u[2]; }
     } catch (e) {}
-    // v11: 全部环境相关值钉死,Node/QuickJS 完全一致,不读真实 navigator/screen/Date/random
     const navObj = {userAgent: UA_PC, appVersion: "5.0 (Windows NT 10.0; Win64; x64)",
         platform: "Win32", language: "zh-CN", languages: ["zh-CN", "zh", "en"],
         hardwareConcurrency: 8, deviceMemory: 8, maxTouchPoints: 0, webdriver: false,
@@ -1904,7 +1893,6 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     FakeDate.now = function () { return 0; };
     FakeDate.parse = RealDate.parse; FakeDate.UTC = RealDate.UTC;
     FakeDate.prototype = RealDate.prototype;
-    // 影子全部环境全局:完整性代码摸不到真实 navigator/screen/Date/performance/crypto
     const runner = eval("(function(window,document,Math,navigator,screen,location,Date,performance,crypto,devicePixelRatio,innerWidth,innerHeight,outerWidth,outerHeight,getComputedStyle,matchMedia,self,top,parent,globalThis){" + code + "\n;return (typeof __==='function')?__:null;})");
     const fn = runner(windowObj, documentObj, mathObj, navObj, screenObj, loc, FakeDate,
         windowObj.performance, windowObj.crypto, 1, 1280, 720, 1280, 800,
@@ -2047,8 +2035,6 @@ async function fetchPlayFollow(url, headers, cookieHost) {
 }
 async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     const detailUrl = host + refPath;
-    // Referer 按浏览器成功链逐跳对齐：详情页 -> v1 -> player.php -> jsapi。
-    // 旧版三跳全传站点根目录，与浏览器不一致，播放域名校验可能因此拒绝。
     const docHeaders = {
         "User-Agent": UA_PC,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
@@ -2057,7 +2043,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
         "Upgrade-Insecure-Requests": "1",
         "Referer": detailUrl
     };
-    // 1) v1 页：取 device + 浏览器完整性检查 JS
     const v1Url = playHost + "/v1/?url=" + encodeOnce(vid) +
         "&pkey=" + encodeOnce(pkey) +
         "&ref=" + refPath;
@@ -2091,12 +2076,10 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     } else {
         integrityJs = v1Html;
     }
-    // 2) wasm 派生 ckey/vkey
     let keys;
     try {
         keys = deriveCkeyVkey(integrityJs, null, v1Url);
     } catch (e1) {
-        // v6：完整性 JS 可能 fetch() 一个 .wasm（混淆 URL 字面量），先抓候选
         const candUrls = integrityUrlLiterals(integrityJs).filter(function (u) {
             return /\.wasm(\?|$)/i.test(u) || /(wasm|integrity|auth)/i.test(u);
         });
@@ -2112,7 +2095,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
             } catch (e3) {}
         }
         if (!keys) {
-        // 内联无 wasm 载体：拉外部脚本（完整性/player JS 可能外置）拼上重试
         let combined = integrityJs + "\n" + v1Html;
         const srcs = [];
         let sm; const srcRe2 = /<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
@@ -2137,7 +2119,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     }
     let vkey;
     try { vkey = JSON.parse(keys.vkey); } catch (e) { throw new Error("直解[wasm]vkey非JSON " + safeSnip(keys.vkey, 80)); }
-    // 3) player.php 取 jsapi 地址
     const phpUrl = playHost + "/v1/player.php?id=" + encodeOnce(vid) +
         "&device=" + encodeURIComponent(device);
     const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost);
@@ -2149,7 +2130,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     let jsapi = decode(jsapiM[1]).trim();
     if (!/^https?:\/\//i.test(jsapi)) jsapi = resolveUrl(jsapi, playHost, phpUrl);
     if (!jsapi) throw new Error("直解[player.php]jsapi地址非法");
-    // 4) jsapi 必须用资源式请求头，文档导航头会被播放域名 WAF 403（插件实测）
     const jsapiUrl = jsapi + (jsapi.indexOf("?") >= 0 ? "&" : "?") +
         "ckey=" + keys.ckey.toUpperCase() +
         "&ref=" + encodeOnce(vkey.ref || refPath) +
@@ -2172,7 +2152,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     }
     const videoUrlM = /(?:var|let|const)\s+videoUrl\s*=\s*JSON\.decrypt\(\s*['"](.*?)['"]\s*\)\s*;/.exec(r3.content);
     if (!videoUrlM) throw new Error("直解[jsapi]无videoUrl " + preview(r3.content, r3.headers));
-    // 5) RC4 解密（host 传播放域名 location.host）
     const playHostName = playHost.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0];
     const decrypted = jsonDecryptVideoUrl(videoUrlM[1], playHostName);
     let info;
@@ -2191,8 +2170,6 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     };
 }
 async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
-    // 真机浏览器成功日志走 https 播放域名，先试 https，v1 阶段失败再试 http
-    // （维护插件 PLAY_URL 为 http，保留作兜底）
     const httpsHost = playerHost.replace(/^http:\/\//i, "https://");
     const httpHost = httpsHost.replace(/^https:\/\//i, "http://");
     const attempts = [httpsHost, httpHost];
@@ -2220,9 +2197,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v11</title></head>" +
+        "<title>NO视频诊断·v12</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v11</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v12</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2327,11 +2304,6 @@ const logic = {
             const desc = cleanDescription(html);
 
             let pkey = "", vid = "";
-            // 真实详情源码：window.playInfo={pkey:"Ht0...%3D"} 只有 pkey、
-            // 无 vid、无引号键名；每集 vid 在 multilink-btn 的无引号
-            // data-vid=ftn-<10位> 属性里。vid 保持空即可，extractEpisodes
-            // 只取按钮选集，不会 unshift 假的第1集。单集页 playInfo 若带
-            // vid 则走 S 原页嗅探。键名引号容错保留，兼容其它镜像形态。
             const piM = /window\.playInfo\s*=\s*\{([\s\S]*?)\}/i.exec(html);
             if (piM) {
                 const pm = /["']?\bpkey["']?\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
@@ -2346,16 +2318,14 @@ const logic = {
 
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
-            // v4 诊断线路：多集时加第二条「诊断」线路，集 id mode 换 D3、
-            // 集名带 诊断·v11；点诊断集只跑直解，失败原因直接显示出来。
             const diagEps = [];
             eps.forEach(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M11|") !== 0) return;
-                diagEps.push(epName.replace(/·v11$/, "") + "诊断·v11$D11|" + epId.slice(4));
+                if (epId.indexOf("M12|") !== 0) return;
+                diagEps.push(epName.replace(/·v12$/, "") + "诊断·v12$D12|" + epId.slice(4));
             });
             const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
             const playUrl = diagEps.length
@@ -2366,9 +2336,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v11") : "v11",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v12") : "v12",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v11】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v12】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2398,7 +2368,6 @@ const logic = {
         const playerHost = parts[5] || host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
         const refPath = detail.indexOf("/") === 0 ? detail : ("/" + detail);
 
-        // 单集电影：走已验证稳定起播的原页嗅探（不变）
         if (mode === "S" || !vid || !pkey) {
             return {
                 parse: 1,
@@ -2408,10 +2377,6 @@ const logic = {
             };
         }
 
-        // 多集（mode M 旧 / M3 v3 / M4 v4）与诊断集（mode D7）：
-        // 先按维护插件路线直解（wasm 派生 ckey/vkey + jsapi 解密出直链，
-        // parse:0 直接起播）；播放域名先试浏览器成功日志的
-        // https://player.novipnoad.cc，再试集 id 里带的 playerHost。
         const directHosts = ["https://player.novipnoad.cc"];
         if (directHosts.indexOf(playerHost) < 0) directHosts.push(playerHost);
         const directErrs = [];
@@ -2434,17 +2399,11 @@ const logic = {
         const diagText = "多集直解失败 vid=" + vid + " ref=" + refPath + "\n" +
             directErrs.join("\n");
 
-        // 诊断集：只跑直解，失败把原因显示出来，不回退嗅探、不死等
-        if (mode === "D11" || mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
+        if (mode === "D12" || mode === "D11" || mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
             return diagPlayResult(diagText);
         }
         lastDiag = diagText + "\n已回退 v1 页嗅探";
 
-        // 回退（v7）：直走浏览器成功链的 v1 页嗅探——WebView 在真实
-        // player.novipnoad.cc origin 下跑 integrity JS 建播放器。
-        // 不再走本地 proxy 预拉取（v3 卡嗅探主因：proxy HTML origin 不对、
-        // integrity JS/sessionStorage vkey 在 WebView 里跑不通）。
-        // ref 只传详情路径，Referer 传详情完整 URL，与浏览器日志一致。
         return {
             parse: 1,
             jx: 0,
@@ -2454,13 +2413,8 @@ const logic = {
             header: {"User-Agent": UA_VIA, "Referer": host + refPath}
         };
     },
-    // 同步本地代理：只返回诊断页 HTML（严格遵守 dual.js safeProxy 规范，恒 200）
     proxy(params) {
         try {
-            // params 形状容错（与 aptv 封面 proxy 同款）：对象 / JSON 字符串 /
-            // query 字符串 "k=p1&t=v1.html" / 值是数组 / 多重编码。
-            // 旧版只认对象与 JSON，旧壳若传 query 字符串 key 取不到，
-            // WebView 拿到的是占位 PNG，多集必然嗅不到视频。
             let p = params;
             if (typeof p === "string") {
                 const s = p.trim();
