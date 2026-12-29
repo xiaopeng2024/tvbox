@@ -1,6 +1,6 @@
 // NO视频 novipnoad TVBox JS 源
-// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不修改 dual.js / aptv.js。
-import {dual, http, httpFull} from "../lib/dual.js";
+// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull, isLegacy}，不修改 dual.js / aptv.js。
+import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
     "https://www.novipnoad.cc",
@@ -43,9 +43,13 @@ const PROFILES = [
 let goodHost = "";
 let goodProfile = 0;
 let lastDiag = "";
+let proxyUrlBuilder = null;
+let playSeq = 0;
 const cookieJar = {};
 const nextPageCache = {};
 const firstSigCache = {};
+const playHtmlCache = {};
+const playCacheKeys = [];
 
 const CLASSES = [
     {type_id: "tv", type_name: "剧集"},
@@ -199,6 +203,68 @@ function preview(html, hdrs, extra) {
     if (extra) out += " " + extra;
     out += " @" + safeSnip(raw, 100);
     return out;
+}
+
+/* ---------------- UTF-8 -> Base64（旧壳同步 proxy 返回 HTML 用） ---------------- */
+const B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function utf8ToB64(str) {
+    const s = String(str || "");
+    const bytes = [];
+    for (let i = 0; i < s.length; i++) {
+        let c = s.charCodeAt(i);
+        if (c < 128) bytes.push(c);
+        else if (c < 2048) bytes.push(192 | (c >> 6), 128 | (c & 63));
+        else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+            const c2 = s.charCodeAt(++i);
+            const cp = 0x10000 + ((c & 0x3ff) << 10) + (c2 & 0x3ff);
+            bytes.push(240 | (cp >> 18), 128 | ((cp >> 12) & 63), 128 | ((cp >> 6) & 63), 128 | (cp & 63));
+        } else {
+            bytes.push(224 | (c >> 12), 128 | ((c >> 6) & 63), 128 | (c & 63));
+        }
+    }
+    const out = [];
+    for (let i = 0; i < bytes.length; i += 3) {
+        const a = bytes[i];
+        const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+        const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+        out.push(
+            B64_CHARS[a >> 2],
+            B64_CHARS[((a & 3) << 4) | (b >> 4)],
+            i + 1 < bytes.length ? B64_CHARS[((b & 15) << 2) | (c >> 6)] : "=",
+            i + 2 < bytes.length ? B64_CHARS[c & 63] : "="
+        );
+    }
+    return out.join("");
+}
+
+function putPlayHtml(html) {
+    const key = "p" + (++playSeq) + "_" + (Date.now() % 100000);
+    playHtmlCache[key] = html;
+    playCacheKeys.push(key);
+    while (playCacheKeys.length > 10) {
+        const old = playCacheKeys.shift();
+        delete playHtmlCache[old];
+    }
+    return key;
+}
+
+function buildProxyUrl(params) {
+    if (typeof proxyUrlBuilder === "function") {
+        try {
+            const u = proxyUrlBuilder(params);
+            if (u && /^https?:\/\//i.test(u)) return u;
+        } catch (e) {}
+    }
+    let base = "";
+    if (typeof getProxy === "function") {
+        try { base = String(getProxy(true) || ""); } catch (e) {}
+    }
+    if (!base && typeof localProxy === "function") {
+        try { base = String(localProxy() || ""); } catch (e) {}
+    }
+    if (!base) base = "http://127.0.0.1:9978/proxy?do=js";
+    const qs = Object.keys(params).map(k => encodeURIComponent(k) + "=" + encodeURIComponent(params[k])).join("&");
+    return base + (base.indexOf("?") >= 0 ? "&" : "?") + qs;
 }
 
 /* ---------------- 页面拉取 ---------------- */
@@ -486,76 +552,16 @@ function parseExtend(extend) {
     return extend;
 }
 
-/* ---------------- 详情页选集与原页自动选集点击脚本 ---------------- */
-function extractEpisodes(html, vid, detailId, host) {
-    const eps = [];
-    const seen = {};
-
-    function addEp(epName, epVid) {
-        const v = String(epVid || "").trim();
-        if (!v || seen[v]) return;
-        seen[v] = 1;
-        const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
-        eps.push(cleanName + "$" + v + "|" + detailId + "|" + host);
-    }
-
-    const mlIdx = html.search(/class\s*=\s*["']?tm-multilink\b/i);
-    const scope = mlIdx >= 0 ? html.slice(mlIdx, mlIdx + 30000) : html;
-
-    const aRe = /<(a|button|li|span)\b([^>]*\b(?:data-vid|data-v)\s*=[^>]*)>([\s\S]*?)<\/\1>/gi;
-    let bm;
-    while ((bm = aRe.exec(scope))) {
-        const tagStr = "<" + bm[1] + " " + bm[2] + ">";
-        const v = attr(tagStr, "data-vid") || attr(tagStr, "data-v");
-        if (!v) continue;
-        const name = decode(bm[3].replace(/<[^>]+>/g, "")) || attr(tagStr, "title");
-        addEp(name, v);
-    }
-
-    if (vid && !seen[vid]) {
-        const firstLine = (eps.length ? "第1集" : "在线播放") + "$" + vid + "|" + detailId + "|" + host;
-        eps.unshift(firstLine);
-        seen[vid] = 1;
-    }
-
-    if (!eps.length && scope !== html) {
-        aRe.lastIndex = 0;
-        while ((bm = aRe.exec(html))) {
-            const tagStr = "<" + bm[1] + " " + bm[2] + ">";
-            const v = attr(tagStr, "data-vid") || attr(tagStr, "data-v");
-            if (!v) continue;
-            const name = decode(bm[3].replace(/<[^>]+>/g, "")) || attr(tagStr, "title");
-            addEp(name, v);
-        }
-    }
-
-    if (!eps.length) {
-        eps.push("在线播放$|" + detailId + "|" + host);
-    }
-    return eps;
+/* ---------------- 详情页选集与简介清洗 ---------------- */
+function safeUnencode(s) {
+    const raw = String(s || "");
+    if (!/%[0-9a-fA-F]{2}/.test(raw)) return raw;
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
 }
-
-// 在原详情页 WebView 内自动触发对应集数按钮（无 #、无 %、无换行，兼容 evaluateJavascript 与 javascript: 注入）
-function buildClickJs(vid) {
-    const safeV = String(vid || "").replace(/[^A-Za-z0-9_=-]/g, "");
-    if (!safeV) return "";
-    return "(function(){var v='" + safeV + "',n=0;function go(){" +
-        "var pe=document.getElementById('player-embed');" +
-        "var f=pe&&pe.querySelector('iframe');" +
-        "if(f&&f.src&&f.src.indexOf(v)>=0)return;" +
-        "var bs=document.querySelectorAll('[data-vid]');" +
-        "for(var i=0;i<bs.length;i++){if(bs[i].getAttribute('data-vid')===v){" +
-        "try{if(window.jQuery)window.jQuery(bs[i]).click();else bs[i].click();}catch(e){try{bs[i].click();}catch(e2){}}" +
-        "break;}}" +
-        "if(++n>=5&&pe){" +
-        "var p=document.getElementById('player');" +
-        "if(p){p.hidden=false;p.style.display='block';}" +
-        "var pk=(window.playInfo&&window.playInfo.pkey)||'';" +
-        "var ph=location.protocol+'//'+location.host.replace(/^www\\./,'player.');" +
-        "pe.innerHTML='<iframe src=\"'+ph+'/v1/?url='+encodeURIComponent(v)+'&pkey='+pk+'&ref='+location.pathname+'\" width=\"100%\" height=\"100%\" frameborder=\"0\" allowfullscreen></iframe>';" +
-        "return;}" +
-        "if(n<12)setTimeout(go,300);" +
-        "}go();})();";
+function detectPlayerHost(html, host) {
+    const m = /https?:\/\/player\.[a-z0-9.-]+/i.exec(html || "");
+    if (m) return m[0];
+    return host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
 }
 
 function cleanDescription(html) {
@@ -576,8 +582,158 @@ function cleanDescription(html) {
     return desc;
 }
 
+function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
+    const eps = [];
+    const seen = {};
+    const cleanPkey = safeUnencode(pkey || "");
+
+    function addEp(epName, epVid, epPkey, isSingle) {
+        const v = String(epVid || "").trim();
+        if (!v || seen[v]) return;
+        seen[v] = 1;
+        const cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
+        const pk = safeUnencode(epPkey || cleanPkey);
+        const mode = isSingle ? "S" : "M";
+        eps.push(cleanName + "$" + mode + "|" + v + "|" + pk + "|" + detailId + "|" + host + "|" + playerHost);
+    }
+
+    const mlIdx = html.search(/class\s*=\s*["']?tm-multilink\b/i);
+    const scope = mlIdx >= 0 ? html.slice(mlIdx, mlIdx + 30000) : html;
+
+    const aRe = /<(a|button|li|span)\b([^>]*\b(?:data-vid|data-v)\s*=[^>]*)>([\s\S]*?)<\/\1>/gi;
+    let bm;
+    while ((bm = aRe.exec(scope))) {
+        const tagStr = "<" + bm[1] + " " + bm[2] + ">";
+        const v = attr(tagStr, "data-vid") || attr(tagStr, "data-v");
+        if (!v) continue;
+        const epPkey = attr(tagStr, "data-pkey") || cleanPkey;
+        const name = decode(bm[3].replace(/<[^>]+>/g, "")) || attr(tagStr, "title");
+        addEp(name, v, epPkey, false);
+    }
+
+    // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
+    if (vid && !seen[vid]) {
+        const isSingle = eps.length === 0;
+        const line = (isSingle ? "在线播放" : "第1集") + "$" + (isSingle ? "S" : "M") + "|" +
+            vid + "|" + cleanPkey + "|" + detailId + "|" + host + "|" + playerHost;
+        eps.unshift(line);
+        seen[vid] = 1;
+    }
+
+    if (!eps.length && scope !== html) {
+        aRe.lastIndex = 0;
+        while ((bm = aRe.exec(html))) {
+            const tagStr = "<" + bm[1] + " " + bm[2] + ">";
+            const v = attr(tagStr, "data-vid") || attr(tagStr, "data-v");
+            if (!v) continue;
+            const name = decode(bm[3].replace(/<[^>]+>/g, "")) || attr(tagStr, "title");
+            addEp(name, v, cleanPkey, false);
+        }
+    }
+
+    if (!eps.length) {
+        eps.push("在线播放$S||" + cleanPkey + "|" + detailId + "|" + host + "|" + playerHost);
+    }
+    return eps;
+}
+
+/* ---------------- 多集播放：预拉取 v1 + player.php 并走同源本地 proxy 跑通 WASM ---------------- */
+function injectBase(html, baseHref) {
+    const baseTag = "<base href=\"" + baseHref + "\">";
+    if (/<head\b[^>]*>/i.test(html)) {
+        return html.replace(/<head\b[^>]*>/i, m => m + baseTag);
+    }
+    return baseTag + html;
+}
+
+function fixProtoRelative(html) {
+    return String(html || "")
+        .replace(/(["'])\/\/([a-z0-9.-]+\.[a-z]{2,}\/)/gi, "$1https://$2");
+}
+
+function buildPhpUrlFromV1(v1Html, playerHost) {
+    const pm = /(?:const|var|let)\s+player\s*=\s*['"]([^'"]+)['"]/.exec(v1Html);
+    const basePath = pm ? pm[1] : "/v1/player.php";
+    const qs = [];
+    const kvRe = /params\[['"]([^'"]+)['"]\]\s*=\s*['"]([^'"]*)['"]/g;
+    let m;
+    while ((m = kvRe.exec(v1Html))) {
+        if (m[2]) qs.push(m[1] + "=" + m[2]);
+    }
+    const rel = qs.length ? (basePath + "?" + qs.join("&")) : basePath;
+    if (/^https?:\/\//i.test(rel)) return rel;
+    if (rel.indexOf("//") === 0) return "https:" + rel;
+    return playerHost + (rel.indexOf("/") === 0 ? rel : ("/" + rel));
+}
+
+async function prepareProxiedPlayer(vid, pkey, refPath, host, playerHost) {
+    const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_VIA;
+    const playerV1Url = playerHost + "/v1/?url=" + encodeURIComponent(vid) +
+        "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
+        "&ref=" + refPath;
+
+    const r1 = await httpFull(playerV1Url, {
+        headers: {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "identity",
+            "Referer": host + refPath
+        },
+        timeout: 6000
+    });
+    if (r1.code >= 400 || !r1.content || r1.content.length < 300 || isGarbled(r1.content)) {
+        throw new Error("v1加载失败 HTTP" + r1.code);
+    }
+    let v1Html = r1.content;
+
+    const phpFullUrl = buildPhpUrlFromV1(v1Html, playerHost);
+    if (phpFullUrl.indexOf("player.php") < 0) {
+        return {directUrl: phpFullUrl, referer: playerV1Url};
+    }
+
+    const r2 = await httpFull(phpFullUrl, {
+        headers: {
+            "User-Agent": ua,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "Accept-Encoding": "identity",
+            "Referer": playerV1Url
+        },
+        timeout: 6000
+    });
+    if (r2.code >= 400 || !r2.content || r2.content.length < 300 || isGarbled(r2.content)) {
+        throw new Error("player.php加载失败 HTTP" + r2.code);
+    }
+
+    const baseHref = playerHost + "/";
+    // 1. 准备同源 player.php 页面
+    const phpHtml = injectBase(fixProtoRelative(r2.content), baseHref);
+    const phpKey = putPlayHtml(phpHtml);
+    const phpProxyUrl = buildProxyUrl({k: phpKey, t: "player.php"});
+
+    // 2. 准备同源 v1 页面：放行 top !== self 写入 sessionStorage['vkey']，并把 play_iframe 指向同源 phpProxyUrl
+    v1Html = injectBase(fixProtoRelative(v1Html), baseHref);
+    v1Html = v1Html
+        .replace(/(\b[A-Za-z_$][\w$]*)\.top\s*!==?\s*\1\.self/g, "true")
+        .replace(/(\b[A-Za-z_$][\w$]*)\.self\s*!==?\s*\1\.top/g, "true");
+
+    const urlDeclRe = /(?:const|var|let)\s+url\s*=\s*player\s*\+\s*['"]\?['"]\s*\+\s*qs\.join\(['"]&['"]\)\s*;/;
+    if (urlDeclRe.test(v1Html)) {
+        v1Html = v1Html.replace(urlDeclRe, "const url = " + JSON.stringify(phpProxyUrl) + ";");
+    } else {
+        v1Html = v1Html.replace(/(<iframe\b[^>]*id\s*=\s*["']play_iframe["'][^>]*src\s*=\s*["'])[^"']*(["'])/i, "$1" + phpProxyUrl + "$2");
+    }
+
+    const v1Key = putPlayHtml(v1Html);
+    return {proxyUrl: buildProxyUrl({k: v1Key, t: "v1.html"})};
+}
+
 /* ---------------- 业务逻辑 ---------------- */
 const logic = {
+    setProxyUrl(fn) {
+        proxyUrlBuilder = fn;
+    },
     async homeContent() {
         return {class: CLASSES, filters: FILTERS};
     },
@@ -665,14 +821,21 @@ const logic = {
             const pic = og ? picUrl(attr(og[0], "content"), r.host) : "";
             const desc = cleanDescription(html);
 
-            let vid = "";
+            let pkey = "", vid = "";
             const piM = /window\.playInfo\s*=\s*\{([\s\S]*?)\}/i.exec(html);
             if (piM) {
+                const pm = /\bpkey\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
                 const vm = /\bvid\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
+                if (pm) pkey = pm[1];
                 if (vm) vid = vm[1];
             }
+            if (!pkey) {
+                const pm = /\bpkey\s*[:=]\s*["']([^"']{8,})["']/i.exec(html);
+                if (pm) pkey = pm[1];
+            }
 
-            const eps = extractEpisodes(html, vid, id, r.host);
+            const playerHost = detectPlayerHost(html, r.host);
+            const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             return {
                 list: [{
                     vod_id: id,
@@ -700,24 +863,70 @@ const logic = {
     },
     async playerContent(flag, id, flags) {
         const parts = String(id || "").split("|");
-        const vid = parts[0] || "";
-        const detail = parts[1] || "";
-        const host = parts[2] || goodHost || HOSTS[0];
+        const mode = parts[0] || "S";
+        const vid = parts[1] || "";
+        const pkey = parts[2] || "";
+        const detail = parts[3] || "";
+        const host = parts[4] || goodHost || HOSTS[0];
+        const playerHost = parts[5] || host.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player.");
         const refPath = detail.indexOf("/") === 0 ? detail : ("/" + detail);
 
-        // 带上 #vid 防止多集切换时壳按同 URL 命中旧缓存；通过 click 在真实原页自动点击该集按钮
-        const targetUrl = host + refPath + (vid ? ("#" + encodeURIComponent(vid)) : "");
-        const res = {
+        // 单集电影：走已验证稳定起播的原页嗅探
+        if (mode === "S" || !vid || !pkey) {
+            return {
+                parse: 1,
+                jx: 0,
+                url: host + refPath,
+                header: {"User-Agent": UA_VIA, "Referer": host + "/"}
+            };
+        }
+
+        // 多集剧集：预拉取 v1 + player.php 并走同源本地 proxy，WebView 原生跑完 WASM 嗅探出 mp4
+        try {
+            const prep = await prepareProxiedPlayer(vid, pkey, refPath, host, playerHost);
+            if (prep.proxyUrl) {
+                return {
+                    parse: 1,
+                    jx: 0,
+                    url: prep.proxyUrl,
+                    header: {"User-Agent": UA_VIA}
+                };
+            }
+            if (prep.directUrl) {
+                return {
+                    parse: 1,
+                    jx: 0,
+                    url: prep.directUrl,
+                    header: {"User-Agent": UA_VIA, "Referer": prep.referer}
+                };
+            }
+        } catch (e) {}
+
+        // 兜底：原详情页嗅探
+        return {
             parse: 1,
             jx: 0,
-            url: targetUrl,
+            url: host + refPath,
             header: {"User-Agent": UA_VIA, "Referer": host + "/"}
         };
-        const clickJs = buildClickJs(vid);
-        if (clickJs) res.click = clickJs;
-        return res;
     },
+    // 同步本地代理：返回预拉取的同源 v1 / player.php HTML（严格遵守 dual.js safeProxy 规范）
     proxy(params) {
+        try {
+            let p = params;
+            if (typeof p === "string") {
+                try { p = JSON.parse(p); } catch (e) { p = {}; }
+            }
+            const key = p && p.k ? String(p.k) : "";
+            const html = key ? playHtmlCache[key] : "";
+            if (html) {
+                const hdrs = {"Cache-Control": "no-store"};
+                if (isLegacy()) {
+                    return [200, "text/html; charset=utf-8", utf8ToB64(html), hdrs, 1];
+                }
+                return [200, "text/html; charset=utf-8", html, hdrs];
+            }
+        } catch (e) {}
         return [
             200,
             "image/png",
