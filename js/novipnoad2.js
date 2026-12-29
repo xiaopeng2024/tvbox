@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v10(QuickJS兼容:i64 hi/lo不用BigInt、imul兜底、诊断预览) 原v9(ProxyPin抓包:沙箱执行完整性JS伪造DOM/canvas/flex+wasm宿主导入截获ckey/vkey) 原v8（v7诊断:atob变量拼接解析1376字符但变换未匹配魔数,bf=176;v8宽变换求解+解码hex诊断。原v7（2026-12-29 v6诊断:atob(M2+uIZ+Ut3Q+Vx)变量拼接+滚动XOR变换(E8N=(211+idx*13)&255,步进+29)。v7变量解析器+变换求解。原v6（2026-12-29 v5 诊断实证：integrityLen=8379 内联混淆、无 atob 载体，外链仅 jquery/player-rtc 无 wasm。v6：抓完整性 JS 里 fetch 的 .wasm 候选 URL（buffer:2）、字符串数组拼装/XOR 载体，诊断只报完整性 JS 内 atob/fetch/WebAssembly/Uint8Array/fromCharCode 上下文+URL 字面量。集 mode M7·v10，诊断 D7。原 v5：2026-12-29 v4 诊断实证：v1 页拉取成功 12845B、完整性 JS 8129B，但无 atob wasm——真实载体形态不同。v5 通用提取：扫全部 script 块+外部脚本，atob 单/拼、裸 base64 字面量、Uint8Array 数组、data:wasm、\x00asm 转义都认并验魔数；诊断带脚本列表/最长字面量/关键词。集 mode M5·v5，诊断 D5。
+// NO视频 novipnoad TVBox JS 源 v11(环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M11·v11诊断D11)
 // v4（2026-12-29：v3 真机集名 E07·v3、地址
 // M3|ftn-1798331744|... 已证明新 JS 加载且 vid 正确——截图里的「l」其实是
 // 分隔符 | 渲染得像小写 L，vid 本体一直是对的。真失败是直解在 app 内失败、
@@ -635,8 +635,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         const pk = safeUnencode(epPkey || cleanPkey);
         // v4：多集 mode 改 M5、集名带 ·v5，真机截图即可证明跑的是新 JS
         // （播放地址显示 M5|ftn-...，| 渲染像小写 l 属正常）。
-        const mode = isSingle ? "S" : "M10";
-        if (!isSingle && cleanName.indexOf("v10") < 0) cleanName += "·v10";
+        const mode = isSingle ? "S" : "M11";
+        if (!isSingle && cleanName.indexOf("v11") < 0) cleanName += "·v11";
         // vid/pkey 做 encodeURIComponent：pkey 若含 $ # | 会撑破 vod_play_url 的分隔符解析
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
@@ -658,7 +658,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
     // 单集电影（页面 playInfo 自带 vid 且无多集按钮）：标记 S 走已验证秒播的原页嗅探
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v10") + "$" + (isSingle ? "S" : "M10") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v11") + "$" + (isSingle ? "S" : "M11") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1672,6 +1672,9 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     if (htmlCut >= 0) code = code.slice(0, htmlCut);
     code = code.replace(/}catch\(e\)\{\}\}\)\(\);/g, "}catch(e){throw e}})();");
     code = code.replace(/if\s*\(\s*Function\.prototype\.toString\.call\([\s\S]*?\)\.indexOf\([\s\S]*?\)\s*===\s*-1\s*\)\s*return\s*;/g, "");
+    // v11: 截获指纹数组引用(变量名随机,靠 =new Array(5) 定位),诊断带原始值
+    code = code.replace(/([A-Za-z_$][\w$]*)\s*=\s*new Array\(5\)\s*;/,
+        "$1=new Array(5);try{window.__fpArr=$1;}catch(e){}");
     let styleText = "";
     function makeCtx(w, h) {
         const px = [];
@@ -1693,10 +1696,26 @@ function deriveKeysSandbox(integrityJs, v1Url) {
                     }
                 }
             },
-            getImageData: function (x, y) {
-                const o = (y * w + x) * 4;
-                return {data: [px[o] || 0, px[o + 1] || 0, px[o + 2] || 0, px[o + 3] || 0]};
-            }};
+            getImageData: function (x, y, gw, gh) {
+                gw = gw || 1; gh = gh || 1;
+                const data = [];
+                for (let yy = 0; yy < gh; yy++) for (let xx = 0; xx < gw; xx++) {
+                    const o = ((y + yy) * w + (x + xx)) * 4;
+                    data.push(px[o] || 0, px[o + 1] || 0, px[o + 2] || 0, px[o + 3] || 0);
+                }
+                return {data: data, width: gw, height: gh};
+            },
+            measureText: function (t) { return {width: String(t || "").length * 7}; },
+            createLinearGradient: function () { return {addColorStop: function () {}}; },
+            createRadialGradient: function () { return {addColorStop: function () {}}; },
+            save: function () {}, restore: function () {}, beginPath: function () {},
+            closePath: function () {}, moveTo: function () {}, lineTo: function () {},
+            arc: function () {}, rect: function () {}, fill: function () {},
+            stroke: function () {}, clip: function () {}, clearRect: function () {},
+            translate: function (a, b) { m[4] += a; m[5] += b; },
+            scale: function (a, b) { m[0] *= a; m[3] *= b; },
+            rotate: function () {}, drawImage: function () {},
+            putImageData: function () {}, fillText: function () {}, strokeText: function () {}};
         return ctx;
     }
     function El(tag) {
@@ -1707,7 +1726,21 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         get: function () { return this._text; },
         set: function (v) { this._text = v; if (this.tagName === "style") styleText = String(v || ""); }
     });
-    El.prototype.setAttribute = function (k, v) { this.attrs[k] = v; };
+    El.prototype.setAttribute = function (k, v) { this.attrs[k] = v; if (k === "id") this.id = v; if (k === "class") this.className = v; };
+    El.prototype.getAttribute = function (k) { return this.attrs[k] !== undefined ? this.attrs[k] : null; };
+    El.prototype.hasAttribute = function (k) { return this.attrs[k] !== undefined; };
+    El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+    El.prototype.addEventListener = function () {};
+    El.prototype.removeEventListener = function () {};
+    El.prototype.querySelector = function () { return null; };
+    El.prototype.querySelectorAll = function () { return []; };
+    El.prototype.getElementsByTagName = function () { return []; };
+    El.prototype.cloneNode = function () { const c = new El(this.tagName); c.className = this.className; c.attrs = Object.assign({}, this.attrs); c.style = Object.assign({}, this.style); return c; };
+    El.prototype.toDataURL = function () { return "data:image/png;base64,iVBORw0KGgo="; };
+    El.prototype.getBoundingClientRect = function () {
+        const w2 = this.offsetWidth || 0, h2 = this.offsetHeight || 0;
+        return {x: 0, y: 0, left: 0, top: 0, right: w2, bottom: h2, width: w2, height: h2};
+    };
     El.prototype.appendChild = function (c) { c.parent = this; this.children.push(c); return c; };
     El.prototype.removeChild = function (c) {
         this.children = this.children.filter(function (x) { return x !== c; });
@@ -1742,14 +1775,32 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         }
         return 0;
     }});
+    Object.defineProperty(El.prototype, "offsetHeight", {get: function () {
+        const hm = (this.style.cssText || "").match(/height:([\d.]+)px/);
+        return hm ? parseFloat(hm[1]) : (this.height || 0);
+    }});
+    Object.defineProperty(El.prototype, "clientWidth", {get: function () { return this.offsetWidth; }});
+    Object.defineProperty(El.prototype, "clientHeight", {get: function () { return this.offsetHeight; }});
+    Object.defineProperty(El.prototype, "scrollWidth", {get: function () { return this.offsetWidth; }});
+    Object.defineProperty(El.prototype, "scrollHeight", {get: function () { return this.offsetHeight; }});
     const captured = {};
     const iframeEl = new El("iframe");
     iframeEl.contentWindow = {postMessage: function (msg) { captured.msg = msg; }};
     const documentObj = {
         body: new El("body"), head: new El("head"), documentElement: new El("html"),
+        cookie: "", title: "", readyState: "complete", hidden: false, visibilityState: "visible",
         createElement: function (t) { return new El(t); },
+        createElementNS: function (ns, t) { return new El(t); },
+        createTextNode: function (t) { const e = new El("#text"); e._text = String(t || ""); return e; },
+        querySelector: function () { return null; },
+        querySelectorAll: function () { return []; },
+        getElementsByTagName: function () { return []; },
+        getElementsByClassName: function () { return []; },
+        addEventListener: function () {}, removeEventListener: function () {},
         getElementById: function (id) { return id === "play_iframe" ? iframeEl : null; }
     };
+    documentObj.documentElement.clientWidth = 1280;
+    documentObj.documentElement.clientHeight = 720;
     function EventTarget() {}
     function NodeFn() {}
     NodeFn.COMMENT_NODE = 8; NodeFn.TEXT_NODE = 3; NodeFn.DOCUMENT_NODE = 9; NodeFn.DOCUMENT_FRAGMENT_NODE = 11;
@@ -1806,10 +1857,33 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         const u = /^(https?:)\/\/([^\/]+)/.exec(v1Url || "");
         if (u) { loc.protocol = u[1]; loc.host = u[2]; }
     } catch (e) {}
+    // v11: 全部环境相关值钉死,Node/QuickJS 完全一致,不读真实 navigator/screen/Date/random
+    const navObj = {userAgent: UA_PC, appVersion: "5.0 (Windows NT 10.0; Win64; x64)",
+        platform: "Win32", language: "zh-CN", languages: ["zh-CN", "zh", "en"],
+        hardwareConcurrency: 8, deviceMemory: 8, maxTouchPoints: 0, webdriver: false,
+        vendor: "Google Inc.", product: "Gecko", plugins: [], mimeTypes: [],
+        cookieEnabled: true, onLine: true};
+    const screenObj = {width: 1920, height: 1080, availWidth: 1920, availHeight: 1040,
+        colorDepth: 24, pixelDepth: 24};
     const windowObj = {
         document: documentObj, EventTarget: EventTarget, Node: NodeFn, Element: ElementFn,
         HTMLDivElement: HTMLDivElementFn, Storage: StorageFn, location: loc,
-        frameElement: null,
+        navigator: navObj, screen: screenObj,
+        innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800,
+        devicePixelRatio: 1, frameElement: null,
+        performance: {now: function () { return 0; }, timeOrigin: 0},
+        crypto: {getRandomValues: function (a) { for (let i = 0; i < a.length; i++) a[i] = 0; return a; }},
+        matchMedia: function (q) { return {matches: false, media: String(q || ""), addEventListener: function () {}, addListener: function () {}}; },
+        getComputedStyle: function (el) {
+            const cs = (el && el.style && el.style.cssText) || "";
+            return {width: ((cs.match(/width:([\d.]+)px/) || [])[1] || "0") + "px",
+                height: ((cs.match(/height:([\d.]+)px/) || [])[1] || "0") + "px",
+                getPropertyValue: function () { return ""; }};
+        },
+        addEventListener: function () {}, removeEventListener: function () {},
+        setTimeout: function () { return 0; }, clearTimeout: function () {},
+        setInterval: function () { return 0; }, clearInterval: function () {},
+        requestAnimationFrame: function () { return 0; },
         WebAssembly: {Module: WasmModule, Instance: WasmInstance},
         atob: function (x) {
             const b = b64ToBytes(String(x || ""));
@@ -1817,18 +1891,33 @@ function deriveKeysSandbox(integrityJs, v1Url) {
             for (let i = 0; i < b.length; i++) out += String.fromCharCode(b[i]);
             return out;
         },
-        sessionStorage: session, top: {}, self: null
+        sessionStorage: session, top: {}, parent: {}, self: null
     };
     windowObj.self = windowObj;
-    const mathObj = {}; for (const mk in Math) mathObj[mk] = Math[mk]; mathObj.imul = imul32;
-    const runner = eval("(function(window,document,Math){" + code + "\n;return (typeof __==='function')?__:null;})");
-    const fn = runner(windowObj, documentObj, mathObj);
+    const mathObj = {};
+    Object.getOwnPropertyNames(Math).forEach(function (mk) { mathObj[mk] = Math[mk]; });
+    mathObj.imul = imul32;
+    let rngState = 123456789;
+    mathObj.random = function () { rngState = (imul32(rngState, 1103515245) + 12345) | 0; return (rngState >>> 0) / 4294967296; };
+    const RealDate = Date;
+    function FakeDate() { return new RealDate(0); }
+    FakeDate.now = function () { return 0; };
+    FakeDate.parse = RealDate.parse; FakeDate.UTC = RealDate.UTC;
+    FakeDate.prototype = RealDate.prototype;
+    // 影子全部环境全局:完整性代码摸不到真实 navigator/screen/Date/performance/crypto
+    const runner = eval("(function(window,document,Math,navigator,screen,location,Date,performance,crypto,devicePixelRatio,innerWidth,innerHeight,outerWidth,outerHeight,getComputedStyle,matchMedia,self,top,parent,globalThis){" + code + "\n;return (typeof __==='function')?__:null;})");
+    const fn = runner(windowObj, documentObj, mathObj, navObj, screenObj, loc, FakeDate,
+        windowObj.performance, windowObj.crypto, 1, 1280, 720, 1280, 800,
+        windowObj.getComputedStyle, windowObj.matchMedia, windowObj, windowObj.top, windowObj.parent, windowObj);
     if (!fn) throw new Error("完整性JS无__函数");
     fn();
     const ckey = captured.msg && captured.msg.ckey ? String(captured.msg.ckey) : "";
     const vkey = session._v.vkey ? String(session._v.vkey) : "";
-    if (!/^[0-9a-f]{40}$/i.test(ckey)) throw new Error("沙箱ckey格式异常 len=" + ckey.length + " ckey16=" + ckey.slice(0,16) + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt) + " imul=" + (typeof Math.imul));
-    if (vkey.charAt(0) !== "{") throw new Error("沙箱vkey格式异常 len=" + vkey.length + " ckey16=" + ckey.slice(0,16) + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt));
+    const fpArr = windowObj.__fpArr || [];
+    const fpStr = "fp=[" + fpArr.join(",") + "]";
+    let ckHex = ""; for (let ci2 = 0; ci2 < Math.min(ckey.length, 20); ci2++) { const hh = (ckey.charCodeAt(ci2) & 0xff).toString(16); ckHex += (hh.length < 2 ? "0" : "") + hh; }
+    if (!/^[0-9a-f]{40}$/i.test(ckey)) throw new Error("沙箱ckey格式异常 len=" + ckey.length + " " + fpStr + " ckeyHex=" + ckHex + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt) + " imul=" + (typeof Math.imul));
+    if (vkey.charAt(0) !== "{") throw new Error("沙箱vkey格式异常 len=" + vkey.length + " " + fpStr + " ckeyHex=" + ckHex + " vkey=" + vkey.slice(0,40) + " BigInt=" + (typeof BigInt));
     return {ckey: ckey.toLowerCase(), vkey: vkey};
 }
 
@@ -2131,9 +2220,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v10</title></head>" +
+        "<title>NO视频诊断·v11</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v10</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v11</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2258,15 +2347,15 @@ const logic = {
             const playerHost = detectPlayerHost(html, r.host);
             const eps = extractEpisodes(html, pkey, vid, id, r.host, playerHost);
             // v4 诊断线路：多集时加第二条「诊断」线路，集 id mode 换 D3、
-            // 集名带 诊断·v10；点诊断集只跑直解，失败原因直接显示出来。
+            // 集名带 诊断·v11；点诊断集只跑直解，失败原因直接显示出来。
             const diagEps = [];
             eps.forEach(function (ep) {
                 const dollar = ep.indexOf("$");
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M10|") !== 0) return;
-                diagEps.push(epName.replace(/·v10$/, "") + "诊断·v10$D10|" + epId.slice(4));
+                if (epId.indexOf("M11|") !== 0) return;
+                diagEps.push(epName.replace(/·v11$/, "") + "诊断·v11$D11|" + epId.slice(4));
             });
             const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
             const playUrl = diagEps.length
@@ -2277,9 +2366,9 @@ const logic = {
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v10") : "v10",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v11") : "v11",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v10】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v11】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2346,7 +2435,7 @@ const logic = {
             directErrs.join("\n");
 
         // 诊断集：只跑直解，失败把原因显示出来，不回退嗅探、不死等
-        if (mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
+        if (mode === "D11" || mode === "D10" || mode === "D9" || mode === "D8" || mode === "D7") {
             return diagPlayResult(diagText);
         }
         lastDiag = diagText + "\n已回退 v1 页嗅探";
