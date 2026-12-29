@@ -558,21 +558,19 @@ function safeUnencode(s) {
     if (!/%[0-9a-fA-F]{2}/.test(raw)) return raw;
     try { return decodeURIComponent(raw); } catch (e) { return raw; }
 }
-// 站点 data-vid / pkey 本身就是 URL 编码形态（vid 形如 lftn-<ts>|<token%2F...>，
-// 截图里单集 Slftn / 多集 Mlftn 的 S/M 是本源的 mode 前缀，vid 本体都以 lftn 开头）。
-// 维护插件 muedsa/novipnoad-plugin 把 vid/pkey 原样拼进 /v1/?url=...&pkey=...，
-// 服务端 query 解码一次得到 token 里的真实 '/'。若对已含 %2F 的 vid 再
-// encodeURIComponent 一次会变成 %252F，服务端解码后仍是 %2F，vid 对不上，
-// v1/player.php 校验不过 -> 多集一直卡在嗅探（单集走详情页原页嗅探、不拼 vid 故正常）。
-// 故拼 query 前先解一层再编码，保证只编码一次、服务端解码结果与插件原样拼接一致。
+// pkey 本身是 URL 编码形态（base64 以 %3D 结尾）。若再 encodeURIComponent
+// 一次会变成 %253D，服务端解码后仍是 %3D，校验不过。故拼 query 前先解一层
+// 再编码，保证只编码一次、服务端解码结果与浏览器原样拼接一致。
 function encodeOnce(s) {
     return encodeURIComponent(safeUnencode(s));
 }
-// 真机浏览器成功日志（2026-12-29）：v1 请求 url=ftn-<digits>、ref 只传详情路径、
-// https 播放域名。详情页 data-vid / playInfo.vid 却是 lftn-<digits>|<token> 形态
-// （真机截图 Slftn/Mlftn 的 S/M 是源内 mode 前缀，vid 本体 lftn-...|token），
-// 站点 play.js 拼 v1 前只取 ftn-<digits>。旧版把整串 lftn-|token 当 vid 拼进
-// v1/player.php，服务端对不上 -> 多集直解/嗅探全失败（单集走详情页嗅探不拼 vid 故正常）。
+// 真实详情源码（2026-12-29 用户 view-source，western/155383.html）：
+// window.playInfo={pkey:"Ht0...KN8%3D"} 只有 pkey、无 vid；选集按钮
+// <a class="multilink-btn ..." data-vid=ftn-1798438679>（无引号）E01，
+// E02 为 ftn-1798438682。vid 本体就是 ftn-<10位数字>，没有 l、没有 |token。
+// app 截图里的 Mlftn 是旧缓存集 id（M|lftn-...|pkey）显示时吃掉第一个 |，
+// 不是站点形态。normalizeVid 只做兼容剥离（旧缓存/镜像的 l 前缀与 |token
+// 后缀），绝不 invent l；正常提取结果必须逐字等于 data-vid。
 function normalizeVid(v) {
     const raw = safeUnencode(String(v || "").trim());
     const m = /^l?(ftn-\d+)(?:\||$)/i.exec(raw);
@@ -1345,13 +1343,15 @@ async function fetchPlayFollow(url, headers, cookieHost) {
 }
 async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     const detailUrl = host + refPath;
+    // Referer 按浏览器成功链逐跳对齐：详情页 -> v1 -> player.php -> jsapi。
+    // 旧版三跳全传站点根目录，与浏览器不一致，播放域名校验可能因此拒绝。
     const docHeaders = {
         "User-Agent": UA_PC,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Accept-Encoding": "identity",
         "Upgrade-Insecure-Requests": "1",
-        "Referer": host + "/"
+        "Referer": detailUrl
     };
     // 1) v1 页：取 device + 浏览器完整性检查 JS
     const v1Url = playHost + "/v1/?url=" + encodeOnce(vid) +
@@ -1391,7 +1391,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
     // 3) player.php 取 jsapi 地址
     const phpUrl = playHost + "/v1/player.php?id=" + encodeOnce(vid) +
         "&device=" + encodeURIComponent(device);
-    const r2 = await fetchPlayFollow(phpUrl, docHeaders, playHost);
+    const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost);
     if (r2.code >= 400 || !r2.content || r2.content.length < 100 || isGarbled(r2.content)) {
         throw new Error("直解player.php失败 HTTP" + r2.code + " " + preview(r2.content, r2.headers));
     }
@@ -1408,7 +1408,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost) {
         "&time=" + encodeURIComponent(vkey.time || "");
     const r3 = await fetchPlayFollow(jsapiUrl, {
         "User-Agent": UA_PC,
-        "Referer": host + "/",
+        "Referer": phpUrl,
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Accept-Encoding": "identity",
@@ -1669,10 +1669,11 @@ const logic = {
             const desc = cleanDescription(html);
 
             let pkey = "", vid = "";
-            // playInfo 是 JSON：window.playInfo={"vid":"...","pkey":"..."}
-            // 键名带引号，旧正则 \bpkey\s*: 匹配不到，pkey 恒空 ->
-            // 多集每集都因 !pkey 掉进单集详情页嗅探分支，而多集详情页
-            // 初始不加载任何一集，必然播不了（单集走该分支所以正常）。
+            // 真实详情源码：window.playInfo={pkey:"Ht0...%3D"} 只有 pkey、
+            // 无 vid、无引号键名；每集 vid 在 multilink-btn 的无引号
+            // data-vid=ftn-<10位> 属性里。vid 保持空即可，extractEpisodes
+            // 只取按钮选集，不会 unshift 假的第1集。单集页 playInfo 若带
+            // vid 则走 S 原页嗅探。键名引号容错保留，兼容其它镜像形态。
             const piM = /window\.playInfo\s*=\s*\{([\s\S]*?)\}/i.exec(html);
             if (piM) {
                 const pm = /["']?\bpkey["']?\s*:\s*["']([^"']+)["']/i.exec(piM[1]);
