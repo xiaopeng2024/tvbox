@@ -558,6 +558,16 @@ function safeUnencode(s) {
     if (!/%[0-9a-fA-F]{2}/.test(raw)) return raw;
     try { return decodeURIComponent(raw); } catch (e) { return raw; }
 }
+// 站点 data-vid / pkey 本身就是 URL 编码形态（vid 形如 lftn-<ts>|<token%2F...>，
+// 截图里单集 Slftn / 多集 Mlftn 的 S/M 是本源的 mode 前缀，vid 本体都以 lftn 开头）。
+// 维护插件 muedsa/novipnoad-plugin 把 vid/pkey 原样拼进 /v1/?url=...&pkey=...，
+// 服务端 query 解码一次得到 token 里的真实 '/'。若对已含 %2F 的 vid 再
+// encodeURIComponent 一次会变成 %252F，服务端解码后仍是 %2F，vid 对不上，
+// v1/player.php 校验不过 -> 多集一直卡在嗅探（单集走详情页原页嗅探、不拼 vid 故正常）。
+// 故拼 query 前先解一层再编码，保证只编码一次、服务端解码结果与插件原样拼接一致。
+function encodeOnce(s) {
+    return encodeURIComponent(safeUnencode(s));
+}
 function detectPlayerHost(html, host) {
     const m = /https?:\/\/player\.[a-z0-9.-]+/i.exec(html || "");
     if (m) return m[0];
@@ -665,10 +675,10 @@ function buildPhpUrlFromV1(v1Html, playerHost, vid) {
     }
     const qs = [];
     const idVal = params.id || vid || "";
-    if (idVal) qs.push("id=" + encodeURIComponent(idVal));
+    if (idVal) qs.push("id=" + encodeOnce(idVal));
     if (params.device) qs.push("device=" + encodeURIComponent(params.device));
     if (!qs.length) {
-        Object.keys(params).forEach(k => qs.push(k + "=" + encodeURIComponent(params[k])));
+        Object.keys(params).forEach(k => qs.push(k + "=" + encodeOnce(params[k])));
     }
     const rel = qs.length ? (basePath + "?" + qs.join("&")) : basePath;
     if (/^https?:\/\//i.test(rel)) return rel;
@@ -679,8 +689,8 @@ function buildPhpUrlFromV1(v1Html, playerHost, vid) {
 async function prepareProxiedPlayer(vid, pkey, refPath, host, playerHost) {
     const ua = (PROFILES[goodProfile] && PROFILES[goodProfile]["User-Agent"]) || UA_VIA;
     // ref 对齐维护插件：传完整详情页 URL（旧版只传路径，vkey 派生/校验对不上）
-    const playerV1Url = playerHost + "/v1/?url=" + encodeURIComponent(vid) +
-        "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
+    const playerV1Url = playerHost + "/v1/?url=" + encodeOnce(vid) +
+        "&pkey=" + encodeOnce(pkey) +
         "&ref=" + encodeURIComponent(host + refPath);
 
     const ck1 = cookieHeader(playerHost);
@@ -938,8 +948,8 @@ const logic = {
         return {
             parse: 1,
             jx: 0,
-            url: playerHost + "/v1/?url=" + encodeURIComponent(vid) +
-                "&pkey=" + encodeURIComponent(safeUnencode(pkey)) +
+            url: playerHost + "/v1/?url=" + encodeOnce(vid) +
+                "&pkey=" + encodeOnce(pkey) +
                 "&ref=" + encodeURIComponent(host + refPath),
             header: {"User-Agent": UA_VIA, "Referer": host + refPath}
         };
