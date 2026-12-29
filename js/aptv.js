@@ -836,8 +836,8 @@ const logic = {
                     .map(function (p) { return p.name; }).join(","),
                 vod_content: work.description || "",
                 vod_remarks: work.continuation || work.subtitle || "",
-                vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
-                vod_play_url: lines.map(function () { return epNames.join("#"); }).join("$$$")
+                vod_play_from: lines.map(function (l) { return l.name; }).join("$$$") + "$$$备用",
+                vod_play_url: lines.map(function () { return epNames.join("#"); }).join("$$$") + "$$$" + epNames.join("#")
             }]};
         } catch (e) {
             const d = diagItem("详情", e);
