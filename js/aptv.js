@@ -788,10 +788,36 @@ const logic = {
             if (eps.length) {
                 try {
                     const data = await tvAuth("playback.lines", {}, {episode_id: eps[0].id});
-                    const items = (data.items || []).filter(function (l) { return l && l.id && !l.is_vip; });
-                    if (items.length) lines = items.map(function (l) { return {name: l.name || "线路", id: l.id}; });
+                    // 线路可用性按站点前端同法判定（2026-12-29 实测）：catalog
+                    // 是全部线路目录（含 VIP1，is_vip/requires_vip=true），items
+                    // 是当前身份真正能播的线路；游客身份 items 只有线路2，
+                    // 强行对 VIP1 调 playback.session 返回 503
+                    // tv_facade_unavailable，前端点 VIP 也是直接跳 /vip 开通页、
+                    // 不发播放请求。所以只放 items 里能播的线路（不再按 is_vip
+                    // 一刀切过滤：服务端若给游客开放 VIP 试用、VIP 线路进了
+                    // items，这里会自动带上并能播），不放播不了的死线路。
+                    const seen = {};
+                    const usable = [];
+                    (data.items || []).forEach(function (l) {
+                        if (!l || !l.id || seen[l.id]) return;
+                        seen[l.id] = 1;
+                        usable.push({name: l.name || "线路", id: l.id});
+                    });
+                    // catalog 里 requires_vip=false 但 items 未列的普通线路也可用
+                    (data.catalog || []).forEach(function (l) {
+                        if (!l || !l.id || seen[l.id] || l.requires_vip) return;
+                        seen[l.id] = 1;
+                        usable.push({name: l.name || "线路", id: l.id});
+                    });
+                    if (usable.length) lines = usable;
                 } catch (e) {}
             }
+            // 线路名重名时加后缀，避免 lineIdByName 覆盖、选错线路
+            const nameSeen = {};
+            lines.forEach(function (l) {
+                if (nameSeen[l.name]) l.name = l.name + "(" + (++nameSeen[l.name]) + ")";
+                else nameSeen[l.name] = 1;
+            });
             for (let i = 0; i < lines.length; i++) if (lines[i].id) lineIdByName[lines[i].name] = lines[i].id;
             const epNames = eps.map(function (e, i) {
                 const name = eps.length === 1 ? "正片"
