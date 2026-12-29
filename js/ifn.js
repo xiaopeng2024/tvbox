@@ -4,11 +4,15 @@
 // -> playlistPath (/api/play/<token>.m3u8)，分片需 UA+Referer 头。
 // 注意：1 积分解锁一集、24 小时内重看不扣。凭据只从 ext 读，禁止写死
 // （仓库公开）。ext 格式：{"email":"...","password":"..."} 或 "email|password"。
-import {dual, http} from "../lib/dual.js";
+import {dual, http, isLegacy} from "../lib/dual.js";
 const HOST = "https://cn1.ifn.watch";
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36";
 let creds = {email: "", password: ""};
 let accessToken = "";
+let loginPromise = null;
+// 播放总预算 10s（用户规矩）：登录≤4s + 令牌≤4s，失败快速返回 msg，
+// 有其它线路切线路、无线路切源由壳/用户完成，源内不死等。
+const PLAY_BUDGET_MS = 9500;
 function parseExt(ext) {
     if (!ext) return;
     if (typeof ext === "object") { creds.email = ext.email || ""; creds.password = ext.password || ""; return; }
@@ -25,7 +29,7 @@ function unescapeHtml(s) {
     return String(s || "").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
 async function fetchHtml(path) {
-    const text = await http(HOST + path, {headers: {"User-Agent": UA, "Referer": HOST + "/"}, timeout: 15000});
+    const text = await http(HOST + path, {headers: {"User-Agent": UA, "Referer": HOST + "/"}, timeout: 10000});
     if (!text || text.length < 500) throw new Error("页面为空 len=" + (text ? text.length : 0));
     return text;
 }
@@ -42,14 +46,46 @@ function parseCards(html) {
     }
     return list;
 }
-async function login() {
+function stageErr(stage, e) {
+    const err = new Error("[" + stage + "] " + errText(e));
+    err.stage = stage; return err;
+}
+function withTimeout(p, ms, stage) {
+    // 壳若忽略 timeout 选项，异步壳靠 race 兜底；旧壳同步 req 阻塞时
+    // race 不触发，靠 timeout 选项本身封顶。
+    if (typeof Promise === "undefined" || !p || typeof p.then !== "function") return p;
+    return Promise.race([p, new Promise(function (_, reject) {
+        if (typeof setTimeout === "function")
+            setTimeout(function () { reject(new Error(stage + "超时")); }, ms);
+    })]);
+}
+async function login(timeoutMs) {
     if (accessToken) return accessToken;
-    if (!creds.email || !creds.password) throw new Error("未填账号：ext 需 {\"email\":\"...\",\"password\":\"...\"}");
-    const text = await http(HOST + "/api/auth/login", {method: "POST", headers: {"User-Agent": UA, "Content-Type": "application/json", "Referer": HOST + "/"}, body: JSON.stringify({email: creds.email, password: creds.password}), timeout: 20000});
-    const d = JSON.parse(text);
-    const tok = d && d.auth && d.auth.session && d.auth.session.access_token;
-    if (!tok) throw new Error("登录失败: " + text.slice(0, 100));
-    accessToken = tok; return tok;
+    if (loginPromise) return loginPromise;
+    if (!creds.email || !creds.password) throw stageErr("登录", new Error("未填账号 ext为空"));
+    const ms = Math.max(1000, Math.min(4000, timeoutMs || 4000));
+    loginPromise = (async function () {
+        let text;
+        try {
+            text = await withTimeout(http(HOST + "/api/auth/login", {method: "POST", headers: {"User-Agent": UA, "Content-Type": "application/json", "Referer": HOST + "/"}, body: JSON.stringify({email: creds.email, password: creds.password}), timeout: ms}), ms + 500, "登录");
+        } catch (e) { throw stageErr("登录", e); }
+        let d; try { d = JSON.parse(text); } catch (e) { throw stageErr("登录", new Error("响应非JSON " + String(text).slice(0, 60))); }
+        const tok = d && d.auth && d.auth.session && d.auth.session.access_token;
+        if (!tok) throw stageErr("登录", new Error("失败 " + ((d && d.message) || String(text).slice(0, 80))));
+        accessToken = tok; return tok;
+    })();
+    try { return await loginPromise; } finally { loginPromise = null; }
+}
+function prefetchLogin() {
+    // 详情/init 时后台预登录，点播时 token 已缓存，只剩令牌一跳。
+    if (!creds.email || !creds.password || accessToken || loginPromise) return;
+    try {
+        if (typeof setTimeout === "function") {
+            setTimeout(function () { try { login(4000).catch(function () {}); } catch (e) {} }, 0);
+        } else if (!isLegacy()) {
+            login(4000).catch(function () {});
+        }
+    } catch (e) {}
 }
 const CLASSES = [
     {type_id: "3", type_name: "电影"}, {type_id: "4", type_name: "剧集"},
@@ -92,28 +128,37 @@ async function play(flag, id) {
     const parts = String(id).split("|");
     let mediaId = parts[0] || ""; try { mediaId = decodeURIComponent(mediaId); } catch (e) {}
     const episodeId = parts[1] || "";
-    if (!mediaId || !episodeId) throw new Error("播放参数无效");
+    if (!mediaId || !episodeId) throw stageErr("参数", new Error("播放参数无效"));
+    const deadline = Date.now() + PLAY_BUDGET_MS;
     for (let attempt = 0; attempt < 2; attempt++) {
-        const tok = await login();
-        const text = await http(HOST + "/api/play/token", {method: "POST",
-            headers: {"User-Agent": UA, "Content-Type": "application/json", "Referer": HOST + "/", "Authorization": "Bearer " + tok},
-            body: JSON.stringify({mediaId: mediaId, episodeId: String(episodeId), title: "IFN", quality: "normal", inline: true, next: null}),
-            timeout: 20000});
-        const d = JSON.parse(text);
+        const remain1 = deadline - Date.now();
+        if (remain1 < 1500) throw stageErr("超时", new Error("10s预算耗尽，请切线路/换源"));
+        const tok = await login(Math.min(4000, remain1 - 1000));
+        const remain2 = deadline - Date.now();
+        if (remain2 < 1000) throw stageErr("超时", new Error("登录后预算不足，请切线路/换源"));
+        const ms = Math.min(4000, remain2);
+        let text;
+        try {
+            text = await withTimeout(http(HOST + "/api/play/token", {method: "POST",
+                headers: {"User-Agent": UA, "Content-Type": "application/json", "Referer": HOST + "/", "Authorization": "Bearer " + tok},
+                body: JSON.stringify({mediaId: mediaId, episodeId: String(episodeId), title: "IFN", quality: "normal", inline: true, next: null}),
+                timeout: ms}), ms + 500, "令牌");
+        } catch (e) { throw stageErr("令牌", e); }
+        let d; try { d = JSON.parse(text); } catch (e) { throw stageErr("令牌", new Error("响应非JSON " + String(text).slice(0, 60))); }
         if (d && d.success && d.playlistPath) {
             return {parse: 0, url: HOST + d.playlistPath, header: {"User-Agent": UA, "Referer": HOST + "/"}};
         }
-        if (attempt === 0 && /授权|过期|登录/.test((d && d.message) || "")) { accessToken = ""; continue; }
-        throw new Error("播放令牌失败: " + ((d && d.message) || text.slice(0, 100)));
+        if (attempt === 0 && /授权|过期|登录|unauthor|expired/i.test((d && d.message) || "") && deadline - Date.now() > 3000) { accessToken = ""; continue; }
+        throw stageErr("令牌", new Error("失败 " + ((d && d.message) || String(text).slice(0, 80))));
     }
-    throw new Error("播放失败");
+    throw stageErr("令牌", new Error("播放失败"));
 }
 
 function diagPlayResult(msg){
     return {parse:0,jx:0,url:"",msg:"IFN播放失败: "+String(msg)+" [ext="+(creds.email?"已填":"空")+"]（播放需登录账号，请用本地配置 ext 已填 email/password）"};
 }
 const logic = {
-    init(ext) { parseExt(ext); },
+    init(ext) { parseExt(ext); prefetchLogin(); },
     async homeContent(filter) {
         return {class: CLASSES, filters: FILTERS};
     },
@@ -135,6 +180,7 @@ const logic = {
         } catch (e) { return diagPage("分类", e); }
     },
     async detailContent(ids) {
+        prefetchLogin();
         try { return await detail(ids[0]); }
         catch (e) {
             return {list: [{vod_id: String(ids[0] || ""), vod_name: "⚠ IFN详情失败（截图发我）", vod_pic: "", vod_remarks: errText(e), vod_play_from: "在线播放", vod_play_url: "诊断$diag"}]};

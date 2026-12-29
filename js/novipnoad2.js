@@ -2072,11 +2072,14 @@ function jsonDecryptVideoUrl(ciphertext, hostName) {
 async function fetchPlayFollow(url, headers, cookieHost, timeoutMs) {
     let cur = url;
     let r = null;
+    const followDeadline = Date.now() + (timeoutMs || 3000);
     for (let hop = 0; hop < 3; hop++) {
+        const hopRemain = followDeadline - Date.now();
+        if (hop > 0 && hopRemain < 500) break;
         const hdrs = Object.assign({}, headers);
         const ck = cookieHeader(cookieHost);
         if (ck && !hdrs["Cookie"]) hdrs["Cookie"] = ck;
-        r = await httpFull(cur, {headers: hdrs, timeout: timeoutMs || 5000});
+        r = await httpFull(cur, {headers: hdrs, timeout: Math.max(500, hopRemain)});
         saveCookies(cookieHost, r.headers);
         if (r.code >= 300 && r.code < 400) {
             const loc = getHeader(r.headers, "location").trim();
@@ -2088,11 +2091,12 @@ async function fetchPlayFollow(url, headers, cookieHost, timeoutMs) {
     return r;
 }
 async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs) {
-    // v16: 每跳超时不收太紧（v15 总预算10s/每跳最低1.2s，真机弱网 v1
-    // 返回空体 HTTP200 L0）。v1 6s、player.php/jsapi 5s，剩余预算内取小。
-    const budget = timeoutMs || 15000;
-    const v1Timeout = Math.max(2500, Math.min(6000, budget));
-    const hopTimeout = Math.max(2000, Math.min(5000, budget));
+    // 播放总预算 10s（用户规矩，v17 由 15s 收紧）：单次尝试内
+    // v1≤4s、player.php/jsapi 各≤3s，且按剩余预算逐跳封顶。
+    const budget = Math.min(10000, timeoutMs || 10000);
+    const attemptDeadline = Date.now() + budget;
+    const remainMs = function () { return attemptDeadline - Date.now(); };
+    const v1Timeout = Math.max(1200, Math.min(4000, budget));
     const detailUrl = host + refPath;
     const docHeaders = {
         "User-Agent": UA_PC,
@@ -2151,7 +2155,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
             try {
                 const wUrl = resolveUrl(candUrls[ci], playHost, v1Url);
                 if (!wUrl) continue;
-                const rw = await httpFull(wUrl, {headers: Object.assign({}, docHeaders, {"Referer": v1Url, "Accept": "*/*"}), timeout: 5000, buffer: 2});
+                const rw = await httpFull(wUrl, {headers: Object.assign({}, docHeaders, {"Referer": v1Url, "Accept": "*/*"}), timeout: Math.max(800, Math.min(2000, remainMs())), buffer: 2});
                 if (!rw || rw.code >= 400 || !rw.content) continue;
                 let wb = tryB64Wasm(String(rw.content).replace(/\s+/g, ""));
                 if (!wb) { const raw = []; const c = String(rw.content); for (let bi = 0; bi < c.length; bi++) raw.push(c.charCodeAt(bi) & 0xff); if (isWasmBytes(raw)) wb = raw; }
@@ -2192,7 +2196,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
     try { vkey = JSON.parse(keys.vkey); } catch (e) { throw new Error("直解[wasm]vkey非JSON " + safeSnip(keys.vkey, 80)); }
     const phpUrl = playHost + "/v1/player.php?id=" + encodeOnce(vid) +
         "&device=" + encodeURIComponent(device);
-    const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost, hopTimeout);
+    const r2 = await fetchPlayFollow(phpUrl, Object.assign({}, docHeaders, {"Referer": v1Url}), playHost, Math.max(800, Math.min(3000, remainMs())));
     if (r2.code >= 400 || !r2.content || r2.content.length < 100 || isGarbled(r2.content)) {
         throw new Error("直解[player.php]失败 HTTP" + r2.code + " " + preview(r2.content, r2.headers));
     }
@@ -2218,7 +2222,7 @@ async function directDecodeAttempt(vid, pkey, refPath, host, playHost, timeoutMs
         "Priority": "u=0, i",
         "Sec-Ch-Ua": "\"Chromium\";v=\"130\", \"Google Chrome\";v=\"130\", \"Not?A_Brand\";v=\"99\"",
         "Sec-Ch-Ua-Platform": "\"Windows\""
-    }, playHost, hopTimeout);
+    }, playHost, Math.max(800, Math.min(3000, remainMs())));
     if (r3.code >= 400 || !r3.content) {
         throw new Error("直解[jsapi]失败 HTTP" + r3.code + " " + preview(r3.content, r3.headers));
     }
@@ -2248,7 +2252,7 @@ async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
     if (cached && Date.now() - cached.ts < DIRECT_CACHE_TTL) return cached;
     if (directInflight[vid]) return directInflight[vid];
     const task = (async function () {
-        // 完整性变体随机 + 弱网空 v1：自动重试至多 8 次、总预算约 15 秒。
+        // 完整性变体随机 + 弱网空 v1：自动重试、总预算 10 秒封顶。
         // 空/短 v1 先同镜像立即重试一次（多为瞬时空响应），再轮换镜像。
         const mirrors = [];
         function addMirror(h) {
@@ -2261,12 +2265,12 @@ async function directDecodePlay(vid, pkey, refPath, host, playerHost) {
         HOSTS.forEach(function (h) {
             addMirror(h.replace(/^(https?:\/\/)(?:www\.)?/i, "$1player."));
         });
-        const deadline = Date.now() + 15000;
+        const deadline = Date.now() + 9500; // 总预算10s留余量
         let lastErr = null;
         let mi = 0;
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 6; i++) {
             const remain = deadline - Date.now();
-            if (i > 0 && remain < 2000) break;
+            if (i > 0 && remain < 2500) break;
             const playHost = mirrors[mi % mirrors.length];
             try {
                 const direct = await directDecodeAttempt(vid, pkey, refPath, host, playHost, remain);

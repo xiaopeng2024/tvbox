@@ -577,7 +577,7 @@ function diagItem(stage, e) {
 function diagPage(pg, stage, e) {
     return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 30, total: 1};
 }
-async function apiPost(path, data, token) {
+async function apiPost(path, data, token, deadline) {
     if (!deviceId) deviceId = uuid();
     const body = Object.assign({}, data, {
         device_id: deviceId, brand: "BROWSER", model: "UNKNOWN",
@@ -589,6 +589,8 @@ async function apiPost(path, data, token) {
     // 忽略、发出空 body，接口必失败且被容错吞成空列表——2026-12-29 真机实证。
     const errs = [];
     for (let attempt = 0; attempt < HOSTS.length; attempt++) {
+        const remain0 = deadline ? deadline - Date.now() : 8000;
+        if (deadline && remain0 < 800) { errs.push("10s预算耗尽"); break; }
         const host = HOSTS[attempt]; // 先主域名，失败再切备用域名
         const headers = {
             "Content-Type": "text/plain",
@@ -598,7 +600,8 @@ async function apiPost(path, data, token) {
         if (token) headers["Authorization"] = "Bearer " + token;
         try {
             const text = await http(host + "/api" + path, {
-                method: "POST", headers: headers, body: enc
+                method: "POST", headers: headers, body: enc,
+                timeout: deadline ? Math.max(800, Math.min(4000, remain0)) : 8000
             });
             if (!text || !text.trim()) throw new Error("响应为空");
             let json = null;
@@ -616,11 +619,11 @@ async function apiPost(path, data, token) {
     }
     throw new Error(errs.join("; "));
 }
-async function tv(operation, params, query, payload, token) {
+async function tv(operation, params, query, payload, token, deadline) {
     const data = {operation, params: params || {}, query: query || {}};
     if (payload) data.payload = payload;
     if (operation === "playback.session") data.idempotency_key = uuid();
-    const res = await apiPost("/web/v1/tv/call", data, token);
+    const res = await apiPost("/web/v1/tv/call", data, token, deadline);
     if (res.code !== 200) {
         const err = new Error(operation + " code=" + res.code + " " + (res.message || ""));
         err.code = res.code;
@@ -628,22 +631,22 @@ async function tv(operation, params, query, payload, token) {
     }
     return res.data;
 }
-async function ensureGuest() {
+async function ensureGuest(deadline) {
     if (guestToken) return guestToken;
-    const res = await apiPost("/web/user/register/temp", {content: ""});
+    const res = await apiPost("/web/user/register/temp", {content: ""}, null, deadline);
     if (res.code === 200 && res.data && res.data.tokens && res.data.tokens.accessToken) {
         guestToken = res.data.tokens.accessToken;
         return guestToken;
     }
     throw new Error("guest register failed");
 }
-async function tvAuth(operation, params, query, payload) {
+async function tvAuth(operation, params, query, payload, deadline) {
     try {
-        return await tv(operation, params, query, payload, await ensureGuest());
+        return await tv(operation, params, query, payload, await ensureGuest(deadline), deadline);
     } catch (e) {
-        if (e.code === 401) { // token 失效，重新领游客身份再试一次
+        if (e.code === 401 && (!deadline || deadline - Date.now() > 2500)) { // token 失效，预算内重新领游客身份再试一次
             guestToken = "";
-            return await tv(operation, params, query, payload, await ensureGuest());
+            return await tv(operation, params, query, payload, await ensureGuest(deadline), deadline);
         }
         throw e;
     }
@@ -867,10 +870,10 @@ const logic = {
             const payload = {episode_id: String(id), platform: "web", app_version: "1.0.0"};
             const lineId = lineIdByName[flag];
             if (lineId) { payload.preferred_line_id = lineId; payload.manual_line_selection = true; }
-            const data = await tvAuth("playback.session", {}, {}, payload);
+            const data = await tvAuth("playback.session", {}, {}, payload, Date.now() + 9500); // 播放总预算10s
             return {parse: 0, url: data.manifest_url || "",
                 header: {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"}};
-        } catch (e) { return {parse: 0, url: ""}; }
+        } catch (e) { return {parse: 0, jx: 0, url: "", msg: "苹果影视播放失败(10s内): " + errText(e) + "，请切备用线路/换源"}; }
     }
 };
 

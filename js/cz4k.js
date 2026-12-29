@@ -1198,7 +1198,8 @@ function pageResult(list, pg, paging) {
     };
 }
 
-async function fetchPage(path, validator) {
+async function fetchPage(path, validator, deadline) {
+    if (!deadline) deadline = Date.now() + 12000;
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS;
     const order = goodProfile >= 0
         ? [goodProfile].concat(PROFILES.map((_, i) => i).filter(i => i !== goodProfile))
@@ -1206,10 +1207,12 @@ async function fetchPage(path, validator) {
     const errs = [];
 
     for (let hi = 0; hi < hosts.length; hi++) {
+        if (deadline - Date.now() < 800) { errs.push("预算耗尽"); break; }
         const host = hosts[hi];
         const shortHost = host.replace(/^https?:\/\/(?:www\.)?/, "");
         let lastHostErr = "";
         for (let oi = 0; oi < order.length; oi++) {
+            if (deadline - Date.now() < 800) break;
             const pi = order[oi];
             try {
                 let url = host + path;
@@ -1222,7 +1225,7 @@ async function fetchPage(path, validator) {
                     if (ck) hdrs["Cookie"] = ck;
                     else delete hdrs["Cookie"];
 
-                    res = await httpFull(url, {headers: hdrs});
+                    res = await httpFull(url, {headers: hdrs, timeout: Math.max(800, Math.min(4000, deadline - Date.now()))});
                     saveCookies(host, res.headers);
 
                     if (res.code >= 300 && res.code < 400) {
@@ -1545,7 +1548,10 @@ const logic = {
         if (String(flag || "").indexOf("备用") >= 0)
             return {parse: 1, jx: 0, url: (goodHost || HOSTS[0]) + "/v_play/" + safeEp + ".html", header: {"User-Agent": UA_PC, "Referer": (goodHost || HOSTS[0]) + "/"}};
         const playPath = "/v_play/" + safeEp + ".html";
-        const r = await fetchPage(playPath);
+        const playDeadline = Date.now() + 9500; // 播放总预算10s
+        let r;
+        try { r = await fetchPage(playPath, null, Date.now() + 6000); }
+        catch (e) { return {parse: 0, jx: 0, url: "", msg: "厂长播放失败(10s内): " + errText(e, 120) + "，请切备用嗅探线路/换源"}; }
         const html = r.html;
         const playPage = r.host + playPath;
 
@@ -1560,13 +1566,14 @@ const logic = {
         let ifm;
         while ((ifm = iframeRe.exec(html)) !== null) addIframe(ifm[1]);
 
-        for (let idx = 0; idx < iframeUrls.length; idx++) {
+        for (let idx = 0; idx < iframeUrls.length && idx < 3; idx++) {
+            if (playDeadline - Date.now() < 1000) break;
             const src = iframeUrls[idx];
             try {
                 const ck = buildCookie(r.host);
                 const hdrs = {"User-Agent": UA_PC, "Referer": playPage};
                 if (ck) hdrs["Cookie"] = ck;
-                const ih = await http(src, {headers: hdrs, timeout: 5000});
+                const ih = await http(src, {headers: hdrs, timeout: Math.max(800, Math.min(3000, playDeadline - Date.now()))});
                 const um = ih.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/);
                 if (um) {
                     const u = um[1].replace(/\\\//g, "/");
