@@ -16,7 +16,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 ## 直播（2026-12-30 新增）
 
-主直播用 GitHub `junhong044/tvbox-ysc-config` 的 `output/live.txt`（每日更新，文件内更新时间 2026-12-29，13 个分组、658 条线路/299 个频道名，央视/卫视/港澳台/4K8K/体育/地方/少儿等），经 jsDelivr `@main` 拉取自动跟随更新（CDN 缓存约半天）。备用三条来自 `lhw828/tvbox-sources`：央视 `live_cctv.txt`（182 条）、卫视 `live_satellite.txt`（374 条，含部分 mitv:// 线路 TVBox 播不了、点同名其它线路）、精选 `iptv_verified.m3u`（39 条）。`amygoTV/MyTV` 仓库已只剩 README、无直播文件，未采用。2026-12-30 实测（本出口）：主直播抽测 CCTV1/2/5/6/13、湖南/浙江/东方/江苏/北京/广东/深圳卫视 12 条全部 m3u8 200 且分片 206；备用精选抽测 10 条全过；备用央视/卫视部分线路 403/超时/mitv。直播流多为国内 IP 直连，真机国内网络效果待验，某条播不了换同频道下一条线路或切备用直播。
+主直播改为自托管 `live.txt`（2026-12-30 清洗版：由 junhong044 + lhw828 候选 827 条逐条实测，431 条 m3u8 200 #EXTM3U，保留 182 频道/307 线路，每频道最多 3 线、https/快线优先，央视组 CCTV1 第一；去掉更新时间/github/测试频道。体育组候选未通过实测未保留）。config lives 简化为直播（自托管 @main/live.txt，jsDelivr 缓存约半天）+ 直播备用（junhong044 上游），去掉 playerType/epg/logo。真机此前只显示壳内置测试频道黑屏，待验新版。
 
 ## 源列表（8 个，更新于 2026-12-30）
 

@@ -3,34 +3,12 @@
     {
       "name": "直播",
       "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/junhong044/tvbox-ysc-config@main/output/live.txt",
-      "playerType": 1,
-      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
-      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+      "url": "https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@main/live.txt"
     },
     {
-      "name": "直播备用-央视",
+      "name": "直播备用",
       "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/live_cctv.txt",
-      "playerType": 1,
-      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
-      "logo": "https://live.fanmingming.cn/tv/{name}.png"
-    },
-    {
-      "name": "直播备用-卫视",
-      "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/live_satellite.txt",
-      "playerType": 1,
-      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
-      "logo": "https://live.fanmingming.cn/tv/{name}.png"
-    },
-    {
-      "name": "直播备用-精选",
-      "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/iptv_verified.m3u",
-      "playerType": 1,
-      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
-      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+      "url": "https://cdn.jsdelivr.net/gh/junhong044/tvbox-ysc-config@main/output/live.txt"
     }
   ],
   "sites": [
