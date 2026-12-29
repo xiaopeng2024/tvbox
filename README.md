@@ -5,7 +5,7 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@cd417c5d455292d846558f656c36fbc80814da93/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@d03d14dfe2a8d100f7791b3aecbca1849e156d67/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
@@ -24,7 +24,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
-| 追影 | `js/zhuiying.js` | zhuiying3.cc，CatVod JS 源（MacCMS）；大类 电影/电视剧/动漫/综艺/短剧 + 类型/地区/年份/排序筛选嵌套；官方镜像 zhuiying1/2/3 .cc/.com 自动切换；home 静态零请求；详情多线路（NB/BD/BF/MD/LZ源）；播放页 player_aaaa 直链（encrypt 1/2 兼容）/m3u8 直取/iframe 嗅探兜底；playerContent 9.5s预算。2026-12-30 新增：本出口对全部官方镜像空响应（疑 IP/地域拦截），结构据搜索索引实证路径（/vodtype/{slug}、/vodshow 12段、/video/{code}、/play/{code}-{sid}-{nid}）+ MacCMS 通用形态，模拟 harness 分类第1/2页/筛选/搜索/详情双线/播放解密/proxy/苹果 home 回归通过，真实站点未实测，待真机验证。 |
+| 追影 | `js/zhuiying.js` | zhuiying3.cc，CatVod JS 源（MacCMS）；大类 电影/电视剧/动漫/综艺/短剧 + 类型/地区/年份/排序筛选嵌套；镜像 zhuiying1/2/3/5/6/7 .cc/.com+http 自动切换（v2 每镜像限时轮换、双UA、cookie回放，诊断带全部尝试记录）；home 静态零请求；详情多线路（NB/BD/BF/MD/LZ源）；播放页 player_aaaa 直链（encrypt 1/2 兼容）/m3u8 直取/iframe 嗅探兜底；playerContent 9.5s预算。2026-12-30 新增：本出口对全部官方镜像空响应（疑 IP/地域拦截），结构据搜索索引实证路径（/vodtype/{slug}、/vodshow 12段、/video/{code}、/play/{code}-{sid}-{nid}）+ MacCMS 通用形态，模拟 harness 分类第1/2页/筛选/搜索/详情双线/播放解密/proxy/苹果 home 回归通过，真实站点未实测；真机亦空响应（动态页 nginx 444 断连，静态页可回，疑 WAF/IP 拦截），待真机复测 v2。 |
 | 爱追剧影视 | `js/azj66.js` | azj66.com，CatVod JS 源（MacCMS）；大类 电影/电视剧/综艺/动漫片/短剧 + 类型/剧情/地区/语言/年份/排序筛选嵌套（短剧仅类型+排序，对齐站点）；home 静态零请求；搜索 `/vodsearch/{wd}----------{page}---.html`；详情多线路（线路2置顶，线路1/线路3备用）；播放页 player_aaaa 直链 m3u8，Referer 按站点解析域名；playerContent 9.5s预算。2026-12-30 新增：双壳 harness 真实站点实测电影第1/2页各72条不同、组合筛选（动作片+大陆+2025+人气）、短剧子类、搜索「渡君」2条、详情3线各6集、线路2播放 m3u8 200 分片206、封面200；线路1/线路3直链在此出口 403/404（疑 CDN 出口拦截）未验起播，待真机验证。 |
 | 番茄酱影视 | `js/fanqe.js` | fanqe.cc，CatVod JS 源（MacCMS）；大类 电影/电视剧/综艺/动漫/体育 + 子类/地区(电影)/年份/排序筛选嵌套；home 静态零请求；搜索 `/index.php/vod/search/wd/`；详情多线路（超清2置顶，番茄/番茄三/超清1备用，4K为APP专线不放）；播放页 player_aaaa 按线路换票：超清2 na:票走 /noad/parse.php、番茄系走 /noad/kky_play.php+X-Kky-Token、超清1直链（票绑IP，同机直连）；playerContent 9.5s预算。2026-12-30 新增：双壳 harness 真实站点实测电影第1/2页各40条不同、组合筛选、体育足球、搜索、详情4线8集、超清2/番茄/番茄三播放 m3u8 200 分片206、封面200；超清1直链域名在此出口连不上未验分片，待真机验证。 |
 | 奈菲影视 | `js/nfyingshi.js` | nfyingshi.com，CatVod JS 源；分类 电影/电视剧/动漫/综艺 + 类型/地区/年份/标签(4K)/排序筛选嵌套（站点 /filter 参数）；home 静态零请求；搜索 `/search?q=`；详情选集按站点线路+备用线；播放纯 JS wasm 解释器执行 nbmovie_wasm build_play_url 签名调 /video/play，游客 480P 可播（720/1080 需登录/VIP，接口占位 url=1 已过滤）。2026-12-30 新增：真实站点实测分类第1/2页各24条不同、筛选、搜索、详情8集、播放 m3u8 200 分片206、封面200，待真机验证。 |
