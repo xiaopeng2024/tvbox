@@ -1,4 +1,4 @@
-// NO视频 novipnoad TVBox JS 源 v12(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M12·v12诊断D12)
+// NO视频 novipnoad TVBox JS 源 v13(getter-only赋值修复:offset/client/scroll/buffer全加setter,strict下不抛nosetter;原v11环境钉死+假DOM扩覆盖+I1IC诊断;沙箱执行完整性JS+wasm解释器派生ckey/vkey,集M13·v13诊断D13)
 import {dual, http, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = [
@@ -607,8 +607,8 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
         seen[v] = 1;
         let cleanName = String(epName || "").replace(/[$#]/g, " ").trim() || ("第" + (eps.length + 1) + "集");
         const pk = safeUnencode(epPkey || cleanPkey);
-        const mode = isSingle ? "S" : "M12";
-        if (!isSingle && cleanName.indexOf("v12") < 0) cleanName += "·v12";
+        const mode = isSingle ? "S" : "M13";
+        if (!isSingle && cleanName.indexOf("v13") < 0) cleanName += "·v13";
         eps.push(cleanName + "$" + mode + "|" + encodeURIComponent(v) + "|" + encodeURIComponent(pk) + "|" + detailId + "|" + host + "|" + playerHost);
     }
 
@@ -628,7 +628,7 @@ function extractEpisodes(html, pkey, vid, detailId, host, playerHost) {
 
     if (vid && !seen[vid]) {
         const isSingle = eps.length === 0;
-        const line = (isSingle ? "在线播放" : "第1集·v12") + "$" + (isSingle ? "S" : "M12") + "|" +
+        const line = (isSingle ? "在线播放" : "第1集·v13") + "$" + (isSingle ? "S" : "M13") + "|" +
             encodeURIComponent(vid) + "|" + encodeURIComponent(cleanPkey) + "|" + detailId + "|" + host + "|" + playerHost;
         eps.unshift(line);
         seen[vid] = 1;
@@ -1691,17 +1691,19 @@ function deriveKeysSandbox(integrityJs, v1Url) {
     Object.defineProperty(El.prototype, "offsetWidth", {configurable: true, enumerable: true, set: function (v) { this._ow = v; }, get: function () {
         if (this._ow !== null && this._ow !== undefined) return this._ow;
         let best = null;
-        const re = /([^{}]+)\{width:(\d+)px!important;\}/g;
+        const re = /([^{}]+)\{[^}]*?width\s*:\s*(\d+(?:\.\d+)?)px\s*!important[^}]*\}/g;
         let mm;
         while ((mm = re.exec(styleText))) {
-            const sel = mm[1].trim(), w = parseInt(mm[2], 10);
-            const m2 = /\[([\w-]+)="([^"]+)"\]>\.([\w-]+)/.exec(sel);
-            if (m2 && this.parent && this.parent.attrs[m2[1]] === m2[2] && this.className === m2[3]) best = w;
-            else if (sel === "." + this.className && best === null) best = w;
+            const sel = mm[1].trim(), w = Math.round(parseFloat(mm[2]));
+            const m2 = /\[([\w-]+)=["']?([^"\]']+)["']?\]\s*>?\s*\.([\w-]+)/.exec(sel);
+            const cls = String(this.className||"").split(/\s+/);
+            if (m2 && this.parent && this.parent.attrs[m2[1]] === m2[2] && cls.indexOf(m2[3])>=0) best = w;
+            else if (this.id && sel.indexOf("#"+this.id)>=0) best = w;
+            else if (cls.some(function(c){return c && sel.indexOf("."+c)>=0;}) && best === null) best = w;
         }
         if (best !== null) return best;
-        if (this.parent && /display:grid/.test(this.parent.style.cssText || "")) {
-            const pcs = this.parent.style.cssText || "";
+        if (this.parent && (/display\s*:\s*grid/.test(this.parent.style.cssText || "") || this.parent.style.display==="grid" || /display\s*:\s*grid/.test(styleText))) {
+            const pcs = (this.parent.style.cssText || "") + ";grid-template-columns:" + (this.parent.style.gridTemplateColumns||"") + ";width:" + (this.parent.style.width||"") + ";" + styleText;
             const vars = {};
             let vm; const vre = /(--[\w-]+)\s*:\s*([\d.]+)px/g;
             while ((vm = vre.exec(pcs))) vars[vm[1]] = parseFloat(vm[2]);
@@ -1865,7 +1867,7 @@ function deriveKeysSandbox(integrityJs, v1Url) {
         matchMedia: function (q) { return {matches: false, media: String(q || ""), addEventListener: function () {}, addListener: function () {}}; },
         getComputedStyle: function (el) {
             const cs = (el && el.style && el.style.cssText) || "";
-            return {width: ((cs.match(/width:([\d.]+)px/) || [])[1] || "0") + "px",
+            return {width: ((el && el.offsetWidth) || ((cs.match(/width:([\d.]+)px/) || [])[1] || "0")) + "px",
                 height: ((cs.match(/height:([\d.]+)px/) || [])[1] || "0") + "px",
                 getPropertyValue: function () { return ""; }};
         },
@@ -2197,9 +2199,9 @@ function escapeHtmlText(t) {
 function diagPlayResult(errText) {
     lastDiag = errText;
     const html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-        "<title>NO视频诊断·v12</title></head>" +
+        "<title>NO视频诊断·v13</title></head>" +
         "<body style=\"background:#111;color:#fff;font-size:28px;padding:24px;word-break:break-all\">" +
-        "<h2>NO视频多集直解诊断·v12</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
+        "<h2>NO视频多集直解诊断·v13</h2><pre style=\"white-space:pre-wrap;font-size:22px\">" +
         escapeHtmlText(errText) + "</pre></body></html>";
     const key = putPlayHtml(html);
     const short = String(errText || "").replace(/\s+/g, " ").slice(0, 120);
@@ -2324,21 +2326,21 @@ const logic = {
                 if (dollar < 0) return;
                 const epName = ep.slice(0, dollar);
                 const epId = ep.slice(dollar + 1);
-                if (epId.indexOf("M12|") !== 0) return;
-                diagEps.push(epName.replace(/·v12$/, "") + "诊断·v12$D12|" + epId.slice(4));
+                if (epId.indexOf("M13|") !== 0) return;
+                diagEps.push(epName.replace(/·v13$/, "") + "诊断·v13$D13|" + epId.slice(4));
             });
-            const playFrom = diagEps.length ? "NO视频$$$诊断" : "NO视频";
+            const playFrom = diagEps.length ? "NO视频$$$备用嗅探$$$诊断" : "NO视频";
             const playUrl = diagEps.length
-                ? (eps.join("#") + "$$$" + diagEps.join("#"))
+                ? (eps.join("#") + "$$$" + eps.join("#") + "$$$" + diagEps.join("#"))
                 : eps.join("#");
             return {
                 list: [{
                     vod_id: id,
                     vod_name: title,
                     vod_pic: pic,
-                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v12") : "v12",
+                    vod_remarks: eps.length > 1 ? ("共" + eps.length + "集·v13") : "v13",
                     vod_content: lastDiag
-                        ? (desc + "\n\n【上次播放诊断·v12】\n" + lastDiag)
+                        ? (desc + "\n\n【上次播放诊断·v13】\n" + lastDiag)
                         : desc,
                     vod_play_from: playFrom,
                     vod_play_url: playUrl
@@ -2377,6 +2379,11 @@ const logic = {
             };
         }
 
+        if (String(flag||"").indexOf("备用") >= 0) {
+            return {parse: 1, jx: 0,
+                url: "https://player.novipnoad.cc/v1/?url=" + encodeOnce(vid) + "&pkey=" + encodeOnce(pkey) + "&ref=" + refPath,
+                header: {"User-Agent": UA_VIA, "Referer": host + refPath}};
+        }
         const directHosts = ["https://player.novipnoad.cc"];
         if (directHosts.indexOf(playerHost) < 0) directHosts.push(playerHost);
         const directErrs = [];
