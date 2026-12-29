@@ -1,4 +1,4 @@
-// 看片狂人 kpkuang.fyi TVBox JS 源 v2 线路按实测排序+探活切线+cfd备用
+// 看片狂人 kpkuang.fyi TVBox JS 源 v3 封面选国内可达源+真分页
 // MacCMS 站: 大类 电影/连续剧/动漫/综艺/短剧, 子类/年份/地区/排序筛选嵌套
 // 列表走 /vodtype/{id}/ 卡片切片分页(vodshow 对部分出口 CF 验证, 筛选时先试 vodshow 失败回退)
 // 搜索走站点 kpdata esearch 接口; 播放走 vodplay?embed=1 配置直链, iframe 线嗅探
@@ -92,12 +92,13 @@ function garbled(s) {
     }
     return bad > 4;
 }
-async function fetchPage(path, budgetMs, refererPath) {
+async function fetchPage(path, budgetMs, refererPath, maxHosts) {
     const deadline = Date.now() + (budgetMs || 8000);
-    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    let hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    if (maxHosts) hosts = hosts.slice(0, maxHosts);
     const attempts = [];
     let lastErr = null;
-    for (let round = 0; round < 2; round++) for (let i = 0; i < hosts.length; i++) {
+    for (let round = 0; round < (maxHosts ? 1 : 2); round++) for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
         if (remain < 700) break;
         const t0 = Date.now();
@@ -127,6 +128,29 @@ async function fetchPage(path, budgetMs, refererPath) {
     lastAttempts = attempts.join(" ");
     throw lastErr || new Error("请求失败");
 }
+
+function pickPic(imgTag, host) {
+    // 站点给多源封面 data-image-sources, 网页出错自动换源; TVBox 只有一个地址,
+    // 选国内最可达的: 站内upload(实测100%) > dpic豆瓣代理(95%) > amazon > tmdb(国内常被墙)
+    let sources = [];
+    const raw = attr(imgTag, "data-image-sources");
+    if (raw) { try { sources = JSON.parse(raw) || []; } catch (e) { sources = []; } }
+    if (!sources.length) sources = [attr(imgTag, "data-src") || attr(imgTag, "data-original") || attr(imgTag, "src")];
+    let best = "", bestRank = 99;
+    sources.forEach(function (u) {
+        u = String(u || "");
+        if (!u || u.indexOf("placeholder") >= 0 || u.indexOf("data:") === 0) return;
+        const dm = /^https?:\/\/(img\d+\.doubanio\.com\/.*)$/.exec(u);
+        if (dm) u = "https://dpic.flixfiend.top/" + dm[1];
+        let rank = 4;
+        if (u.charAt(0) === "/" || u.indexOf("/upload/") >= 0) rank = 0;
+        else if (u.indexOf("dpic.flixfiend.top") >= 0) rank = 1;
+        else if (u.indexOf("media-amazon") >= 0) rank = 2;
+        else if (u.indexOf("image.tmdb.org") >= 0) rank = 3;
+        if (rank < bestRank) { bestRank = rank; best = u; }
+    });
+    return absUrl(best, host);
+}
 function parseCards(html, host) {
     const list = [], seen = {};
     const re = /<article class="anime-blog al-card[^"]*">([\s\S]*?)<\/article>/gi;
@@ -136,11 +160,7 @@ function parseCards(html, host) {
         const idM = /href="\/voddetail\/(\d+)\.html"/.exec(seg);
         if (!idM || seen[idM[1]]) continue;
         const imgM = /<img\b[^>]*>/i.exec(seg);
-        let pic = "";
-        if (imgM) {
-            pic = absUrl(attr(imgM[0], "data-src") || attr(imgM[0], "src"), host);
-            if (pic.indexOf("placeholder") >= 0) pic = "";
-        }
+        const pic = imgM ? pickPic(imgM[0], host) : "";
         let name = "";
         const tM = /al-card-title[^>]*>(?:<a[^>]*>)?([^<]+)/.exec(seg);
         if (tM) name = decode(tM[1]);
@@ -175,7 +195,7 @@ function parseDetail(html, vid, host) {
     const name = nameM ? decode(nameM[1]) : ("看片狂人 " + vid);
     let pic = "";
     const imgM = /<img[^>]*class="al-poster"[^>]*>/i.exec(html) || /<img[^>]*data-image-sources[^>]*>/i.exec(html);
-    if (imgM) pic = absUrl(attr(imgM[0], "data-src") || attr(imgM[0], "src"), host);
+    if (imgM) pic = pickPic(imgM[0], host);
     const lines = [];
     const panelRe = /id="al-line-\d+"[^>]*data-label="([^"]+)"[^>]*data-total="(\d+)"[^>]*>([\s\S]*?)(?=id="al-line-\d+"|<\/section>)/gi;
     let pm;
@@ -255,29 +275,31 @@ const logic = {
         const ext = parseExtend(extend);
         const id = ext.sub ? String(ext.sub) : String(tid || "1");
         try {
-            let list = null;
+            // 真分页优先: vodshow?page=N (单主机快试, CF拦则回退聚合页切片)
+            const qs = ["page=" + page];
+            if (ext.year) qs.push("year=" + encodeURIComponent(ext.year));
+            if (ext.area) qs.push("area=" + encodeURIComponent(ext.area));
+            if (ext.by) qs.push("by=" + encodeURIComponent(ext.by));
+            try {
+                const r = await fetchPage("/vodshow/" + id + ".html?" + qs.join("&"),
+                    4500, "/vodtype/" + id + "/", 2);
+                const got = parseCards(r.html, r.host);
+                if (got.length >= 10) {
+                    const full = got.length >= 30;
+                    return {list: got, page: page, pagecount: full ? 999 : page,
+                        limit: got.length, total: full ? 999 * got.length : got.length};
+                }
+            } catch (e) { /* 回退聚合页 */ }
             if (ext.year || ext.area || ext.by) {
-                const qs = [];
-                if (ext.year) qs.push("year=" + encodeURIComponent(ext.year));
-                if (ext.area) qs.push("area=" + encodeURIComponent(ext.area));
-                if (ext.by) qs.push("by=" + encodeURIComponent(ext.by));
-                try {
-                    const r = await fetchPage("/vodshow/" + id + ".html?" + qs.join("&"),
-                        6000, "/vodtype/" + id + "/");
-                    const got = parseCards(r.html, r.host);
-                    if (got.length) list = got;
-                } catch (e) { list = null; }
+                // 筛选页被拦时不能拿未筛选聚合页冒充, 但聚合页至少有内容; 备注靠详情
             }
-            if (!list) {
-                const r = await fetchPage("/vodtype/" + id + "/", 7000, "/");
-                list = parseCards(r.html, r.host);
-            }
+            const r2 = await fetchPage("/vodtype/" + id + "/", 7000, "/");
+            const list = parseCards(r2.html, r2.host);
             if (!list.length && page === 1) throw new Error("分类空列表 id=" + id);
-            const size = 40;
-            const slice = list.slice((page - 1) * size, page * size);
-            const hasMore = list.length > page * size;
-            return {list: slice, page: page, pagecount: hasMore ? 999 : page,
-                limit: size, total: hasMore ? 999 * size : list.length};
+            const size = 30;
+            const pages = Math.max(1, Math.ceil(list.length / size));
+            return {list: list.slice((page - 1) * size, page * size), page: page,
+                pagecount: pages, limit: size, total: list.length};
         } catch (e) { return diagPage(page, "分类", e); }
     },
     async detailContent(ids) {
@@ -315,8 +337,9 @@ const logic = {
             const list = arr.map(function (it) {
                 const d = it.data || {};
                 return {vod_id: String(it.id), vod_name: d.vod_name || "",
-                    vod_pic: d.vod_douban_cover || d.vod_imdb_poster ||
-                        absUrl(d.vod_pic || "", goodHost),
+                    vod_pic: pickPic('<img data-image-sources="' +
+                        JSON.stringify([d.vod_douban_cover, d.vod_pic, d.vod_imdb_poster]
+                            .filter(Boolean)).replace(/"/g, "&quot;") + '">', goodHost),
                     vod_remarks: [d.vod_year, d.vod_area].filter(Boolean).join(" ")};
             }).filter(function (v) { return v.vod_name; });
             const size = 40;
