@@ -28,8 +28,8 @@ function diagPage(stage, e) {
 function unescapeHtml(s) {
     return String(s || "").replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
-async function fetchHtml(path) {
-    const text = await http(HOST + path, {headers: {"User-Agent": UA, "Referer": HOST + "/"}, timeout: 10000});
+async function fetchHtml(path, timeoutMs) {
+    const text = await http(HOST + path, {headers: {"User-Agent": UA, "Referer": HOST + "/"}, timeout: timeoutMs || 10000});
     if (!text || text.length < 500) throw new Error("页面为空 len=" + (text ? text.length : 0));
     return text;
 }
@@ -187,11 +187,19 @@ const logic = {
         }
     },
     async searchContent(wd, quick, pg) {
+        // 切源走 quickSearch: 总预算5s, 失败回空列表让面板先打开, 不回诊断条目
+        const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
         try {
-            const list = parseCards(await fetchHtml("/search?q=" + encodeURIComponent(wd)));
-            if (!list.length) throw new Error("搜索无结果");
+            const list = parseCards(await fetchHtml("/search?q=" + encodeURIComponent(wd), 4800));
+            if (!list.length) {
+                if (isQuick) return {list: [], page: 1, pagecount: 1, limit: 30, total: 0};
+                throw new Error("搜索无结果");
+            }
             return {list: list, page: 1, pagecount: 1, limit: list.length, total: list.length};
-        } catch (e) { return diagPage("搜索", e); }
+        } catch (e) {
+            if (isQuick) return {list: [], page: 1, pagecount: 1, limit: 30, total: 0};
+            return diagPage("搜索", e);
+        }
     },
     async playerContent(flag, id) {
         try { return await play(flag, id); }
