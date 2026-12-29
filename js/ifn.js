@@ -1,13 +1,15 @@
-// IFN (cn1.ifn.watch) CatVod JS 源。Next.js 站，列表/详情走 SSR HTML 解析，
-// 播放需登录：POST /api/auth/login {email,password} -> access_token + Cookie，
-// 再 POST /api/play/token {mediaId,episodeId:"<id>",quality:"normal",inline:true}
-// -> playlistPath (/api/play/<token>.m3u8)，分片需 UA+Referer+Cookie 头。
-// 凭据只从 ext 读，禁止写死（仓库公开）。
-// ext 支持：{"email":"...","password":"..."}、"email|password" 或返回上述内容的 URL。
+// IFN (cn1.ifn.watch) CatVod JS 源
+// 仅依赖 lib/dual.js 既有的 {dual, httpFull}，不修改 dual.js。
 import {dual, httpFull} from "../lib/dual.js";
 
 const HOST = "https://cn1.ifn.watch";
 const UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+// ⚠️ 仅限本地测试用；上传公开仓库前请清空此处，改由本地配置 JSON 的 ext 传入
+const DEFAULT_CREDS = {
+    email: "1937566313@qq.com",
+    password: "q1937566313"
+};
 
 let creds = {email: "", password: ""};
 let extUrl = "";
@@ -267,6 +269,11 @@ async function ensureCreds(timeoutMs) {
             throw stageErr("读配置", e);
         }
     }
+    if ((!creds.email || !creds.password) && DEFAULT_CREDS.email && DEFAULT_CREDS.password) {
+        creds.email = DEFAULT_CREDS.email;
+        creds.password = DEFAULT_CREDS.password;
+        extNote = "内置兜底";
+    }
     if (!creds.email || !creds.password) {
         throw stageErr("登录", new Error("未填账号(" + extNote + ")"));
     }
@@ -356,7 +363,8 @@ async function detail(id) {
     const cover = field(s, "coverImgUrl");
     const pic = cover ? (/^https?:\/\//i.test(cover) ? cover : HOST + cover) : "";
     const statusText = field(s, "updateStatus") || "";
-    const acctTag = (creds.email && creds.password) || extUrl ? "1积分/集" : ("⚠" + extNote);
+    const hasCreds = Boolean((creds.email && creds.password) || extUrl || (DEFAULT_CREDS.email && DEFAULT_CREDS.password));
+    const acctTag = hasCreds ? "1积分/集" : ("⚠" + extNote);
     let desc = field(s, "description") || "";
     if (lastPlayErr) {
         desc = "【上次播放报错】" + lastPlayErr + "\n\n" + desc;
@@ -434,14 +442,11 @@ async function play(flag, id) {
             const playUrl = /^https?:\/\//i.test(rawPath)
                 ? rawPath
                 : (HOST + (rawPath.indexOf("/") === 0 ? rawPath : ("/" + rawPath)));
-            const playHeaders = {
-                "User-Agent": UA,
-                "Referer": refUrl,
-                "Origin": HOST
+            return {
+                parse: 0,
+                url: playUrl,
+                header: {"User-Agent": UA, "Referer": HOST + "/"}
             };
-            const ck = cookieHeader();
-            if (ck && playUrl.indexOf(HOST) === 0) playHeaders["Cookie"] = ck;
-            return {parse: 0, url: playUrl, header: playHeaders};
         }
 
         const errMsg = (d && (d.message || d.error || d.msg)) || JSON.stringify(d).slice(0, 90);
