@@ -12,7 +12,11 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
 
-配置只带 `sites`，不带 spider/lives/parses/wallpaper/doh 等字段。
+配置带 `sites`（8 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
+
+## 直播（2026-12-30 新增）
+
+主直播用 GitHub `junhong044/tvbox-ysc-config` 的 `output/live.txt`（每日更新，文件内更新时间 2026-12-29，13 个分组、658 条线路/299 个频道名，央视/卫视/港澳台/4K8K/体育/地方/少儿等），经 jsDelivr `@main` 拉取自动跟随更新（CDN 缓存约半天）。备用三条来自 `lhw828/tvbox-sources`：央视 `live_cctv.txt`（182 条）、卫视 `live_satellite.txt`（374 条，含部分 mitv:// 线路 TVBox 播不了、点同名其它线路）、精选 `iptv_verified.m3u`（39 条）。`amygoTV/MyTV` 仓库已只剩 README、无直播文件，未采用。2026-12-30 实测（本出口）：主直播抽测 CCTV1/2/5/6/13、湖南/浙江/东方/江苏/北京/广东/深圳卫视 12 条全部 m3u8 200 且分片 206；备用精选抽测 10 条全过；备用央视/卫视部分线路 403/超时/mitv。直播流多为国内 IP 直连，真机国内网络效果待验，某条播不了换同频道下一条线路或切备用直播。
 
 ## 源列表（8 个，更新于 2026-12-30）
 

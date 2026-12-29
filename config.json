@@ -1,1 +1,118 @@
-{"sites":[{"key":"ddys","name":"低端影视","type":3,"api":"./js/ddys.js","searchable":1,"quickSearch":1,"filterable":1,"changeable":1},{"api":"./js/azj66.js","changeable":1,"filterable":1,"key":"azj66","name":"爱追剧影视","quickSearch":1,"searchable":1,"type":3},{"api":"./js/fanqe.js","changeable":1,"filterable":1,"key":"fanqe","name":"番茄酱影视","quickSearch":1,"searchable":1,"type":3},{"api":"./js/nfyingshi.js","changeable":1,"filterable":1,"key":"nfyingshi","name":"奈菲影视","quickSearch":1,"searchable":1,"type":3},{"api":"./js/4kvm.js","changeable":1,"filterable":1,"key":"4kvm","name":"4K影视","quickSearch":1,"searchable":1,"type":3},{"api":"./js/novipnoad2.js","changeable":1,"filterable":1,"key":"novipnoad2","name":"NO视频","quickSearch":1,"searchable":1,"type":3},{"api":"./js/cz4k.js","changeable":1,"filterable":1,"key":"cz4k","name":"厂长资源","quickSearch":1,"searchable":1,"type":3},{"api":"./js/aptv.js","changeable":1,"filterable":1,"key":"aptv","name":"苹果影视","quickSearch":1,"searchable":1,"type":3}]}
+{
+  "lives": [
+    {
+      "name": "直播",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/junhong044/tvbox-ysc-config@main/output/live.txt",
+      "playerType": 1,
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
+      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+    },
+    {
+      "name": "直播备用-央视",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/live_cctv.txt",
+      "playerType": 1,
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
+      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+    },
+    {
+      "name": "直播备用-卫视",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/live_satellite.txt",
+      "playerType": 1,
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
+      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+    },
+    {
+      "name": "直播备用-精选",
+      "type": 0,
+      "url": "https://cdn.jsdelivr.net/gh/lhw828/tvbox-sources@main/subscriptions/iptv_verified.m3u",
+      "playerType": 1,
+      "epg": "https://epg.112114.xyz/?ch={name}&date={date}",
+      "logo": "https://live.fanmingming.cn/tv/{name}.png"
+    }
+  ],
+  "sites": [
+    {
+      "key": "ddys",
+      "name": "低端影视",
+      "type": 3,
+      "api": "./js/ddys.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
+      "api": "./js/azj66.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "azj66",
+      "name": "爱追剧影视",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/fanqe.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "fanqe",
+      "name": "番茄酱影视",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/nfyingshi.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "nfyingshi",
+      "name": "奈菲影视",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/4kvm.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "4kvm",
+      "name": "4K影视",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/novipnoad2.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "novipnoad2",
+      "name": "NO视频",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/cz4k.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "cz4k",
+      "name": "厂长资源",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    },
+    {
+      "api": "./js/aptv.js",
+      "changeable": 1,
+      "filterable": 1,
+      "key": "aptv",
+      "name": "苹果影视",
+      "quickSearch": 1,
+      "searchable": 1,
+      "type": 3
+    }
+  ]
+}
