@@ -5,12 +5,12 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@9d0b4df9e5868295028bac0e4a7ef0180f4d503d/config.json
+https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
 
-在 TVBox 设置里填上面的地址即可，优先第一条。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址有缓存延迟（2026-12-29 实测 config.json 仍是旧版），所以第二条锁定了提交号。相对路径 `./js/aptv.js` 会在同一镜像下解析。
+在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟（2026-12-29 实测 config.json 一度仍是旧版），gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js` 会在同一镜像下解析。
 
 配置已精简到只剩 `sites`：不带 `spider` jar（苹果影视是 JS 源，靠壳内置 JS 引擎运行，不需要 jar；jar 下载失败会让整个配置解析失败），不带空的 lives/parses/wallpaper/doh 等字段。
 
