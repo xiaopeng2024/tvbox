@@ -1,4 +1,7 @@
-// 低端影视 ddys.io TVBox JS 源 v6 抓包对齐: TVBox旧Windows UA无sec-ch无cookie被CF403, 网页安卓Chrome159+sec-ch+Sec-Fetch+PHPSESSID为200; 全请求改安卓浏览器画像+cookie jar+403换画像重试
+// 低端影视 ddys.io TVBox JS 源 v7 二次抓包: app安卓画像仍CF403(多Referer/AE只有gzip/无cookie/TLS OkHttp), 网页同UA 200;
+//   抓包只有ddys一条无镜像: 旧壳http()同步返回时失败在raceHosts forEach中途触发launchNext, launchers[1]未注册抛错镜像永不发。
+//   v7: 直达去Referer+全Accept-Encoding, 全部host一开始并行竞速, 同步返回值当结果, 冷却不排除镜像, 硬截止+诊断
+// v6 抓包对齐: TVBox旧Windows UA无sec-ch无cookie被CF403, 网页安卓Chrome159+sec-ch+Sec-Fetch+PHPSESSID为200; 全请求改安卓浏览器画像+cookie jar+403换画像重试
 // v5 紧急防卡: homeVod零请求秒回, raceHosts JS硬截止, ddys独占后镜像竞速, 分类总封顶6s
 // v4 (2026-12-30 用户网页 ddys.io 秒开, 镜像真机卡几分钟)
 // v4: ddys.io 第一优先独占先发(浏览器头 UA/Referer/Accept-Language), 镜像只作延迟后备,
@@ -31,7 +34,8 @@ function docHeaders(host, profile) {
         "Accept-Language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
         "sec-ch-ua": "\"Not/A)Brand\";v=\"8\", \"Chromium\";v=\"159\"",
         "sec-ch-ua-mobile": "?1", "sec-ch-ua-platform": "\"Android\"",
-        "Upgrade-Insecure-Requests": "1", "Connection": "keep-alive"};
+        "Upgrade-Insecure-Requests": "1", "Connection": "keep-alive",
+        "Accept-Encoding": profile === 1 ? "gzip, deflate" : "gzip, deflate, br, zstd"};
     if (profile === 1) { // 网页点进详情的画像: same-origin navigate
         h["Sec-Fetch-Site"] = "same-origin"; h["Sec-Fetch-Mode"] = "navigate";
         h["Sec-Fetch-Dest"] = "empty"; h["Referer"] = host + "/movie";
@@ -39,7 +43,7 @@ function docHeaders(host, profile) {
         h["Cache-Control"] = "max-age=0"; h["dnt"] = "1";
         h["Sec-Fetch-Site"] = "none"; h["Sec-Fetch-Mode"] = "navigate";
         h["Sec-Fetch-User"] = "?1"; h["Sec-Fetch-Dest"] = "document";
-        h["Referer"] = host + "/";
+        // v7抓包: 网页直达无Referer, app带Referer被403, 直达画像不带Referer
     }
     if (cookieJar[host]) h["Cookie"] = cookieJar[host];
     return h;
@@ -108,8 +112,12 @@ function rankedHosts() {
     // 胜出 host 记住直走第一; 首次 ddys.io 第一(用户网页秒开)
     if (hostMs[goodHost] != null && !(badUntil[goodHost] > now))
         hosts = [goodHost].concat(hosts.filter(function (h) { return h !== goodHost; }));
-    const fresh = hosts.filter(function (h) { return !(badUntil[h] > now); });
-    if (fresh.length) hosts = fresh;
+    // v7: 冷却只影响排序不排除, 全部host都参与竞速(此前镜像冷却时只剩ddys一条)
+    hosts.sort(function (a, b) {
+        const ba = badUntil[a] > now ? 1 : 0, bb = badUntil[b] > now ? 1 : 0;
+        if (ba !== bb) return ba - bb;
+        return hosts.indexOf(a) - hosts.indexOf(b);
+    });
     return hosts;
 }
 function noteHost(host, ms, ok) {
@@ -124,22 +132,27 @@ function noteHost(host, ms, ok) {
 // 异步请求: 旧壳用全局 http()(OkHttp 线程池并行, 不堵 QuickJS executor),
 // 新壳用 dual httpFull(net.req 异步)。无异步通道返回 null, 调用方串行兜底。
 function asyncHttp(url, options) {
+    // v7: 旧壳全局 http() 可能是同步返回(字符串/对象)或同步抛错(403), 不是 Promise。
+    // 此前非 Promise 一律当"无异步"丢弃, 且失败在竞速初始化中途触发导致镜像永不发。
+    // 现在同步结果直接包装成已结算 Promise, 同步异常包装成 reject, 竞速照常走完所有 host。
     try {
         if (isLegacy()) {
             const g = globalThis.http;
             if (typeof g !== "function") return null;
-            const p = g(url, options);
-            if (!p || typeof p.then !== "function") return null;
-            return p.then(function (res) {
-                if (typeof res === "string") return {code: 200, content: res};
+            const norm = function (res) {
+                if (typeof res === "string") return {code: 200, headers: {}, content: res};
                 return {code: res && res.code != null ? Number(res.code) : 200,
                     headers: (res && (res.headers || res.header)) || {},
                     content: res && res.content != null ? String(res.content)
                         : (res && res.body != null ? String(res.body) : "")};
-            });
+            };
+            let p;
+            try { p = g(url, options); } catch (e) { return Promise.reject(e); }
+            if (!p || typeof p.then !== "function") return Promise.resolve(norm(p));
+            return p.then(norm);
         }
         return httpFull(url, options);
-    } catch (e) { return null; }
+    } catch (e) { return Promise.reject(e); }
 }
 function validPage(r, path) {
     if (!r) return "无响应";
@@ -149,77 +162,72 @@ function validPage(r, path) {
         path.indexOf("/search") !== 0) return "无内容标记";
     return "";
 }
-// 一波竞速: hosts[0] 立即发, hosts[1] 对冲 700ms 后发(无 setTimeout 则同时发),
-// 首个有效响应胜出; 全部失败才 reject。慢/挂镜像不再串行堵住加载。
-function raceHosts(hosts, path, timeoutMs, attempts, hedgeMs) {
-    // JS 硬截止: 壳可能不认 timeout 选项, 请求挂住时靠 setTimeout 强制结算,
-    // 绝不让分类/主页等几分钟。对冲启动全部 host(间隔 600ms), 首个有效胜出。
+// v7 全并行竞速: ddys+全部镜像一开始同时发, 首个有效响应胜出, 硬截止强制结算。
+// 不再对冲延迟(抓包证镜像根本没发出去), 不再 launchNext 串行接力。
+function raceHosts(hosts, path, timeoutMs, attempts) {
     return new Promise(function (resolve, reject) {
-        let settled = false, failed = 0, lastErr = null, launched = 0;
-        const timers = [], launchers = [];
-        function launchNext() { // 前一 host 已快速失败(如403)就立即启动下一镜像, 不等对冲间隔
-            if (settled || launched >= hosts.length) return;
-            const i = launched; if (timers[i]) { try { clearTimeout(timers[i]); } catch (e) {} }
-            launchers[i]();
-        }
+        let settled = false, failed = 0, lastErr = null;
+        let hardTimer = null;
         function finish(fn, v) {
             if (settled) return; settled = true;
-            timers.forEach(function (t) { try { clearTimeout(t); } catch (e) {} });
+            if (hardTimer) { try { clearTimeout(hardTimer); } catch (e) {} }
             fn(v);
         }
         if (typeof setTimeout === "function") {
-            timers[99] = setTimeout(function () {
+            hardTimer = setTimeout(function () {
                 attempts.push("硬截止" + timeoutMs + "ms");
                 finish(reject, lastErr || new Error("超时" + timeoutMs + "ms"));
             }, timeoutMs);
         }
-        hosts.forEach(function (host, i) {
-            const launch = function () {
-                if (settled || launch.done) return; launch.done = true; launched++;
-                const t0 = Date.now();
-                // ddys.io 403 时同 host 换网页画像重试一次(403 回得快, 不拖镜像对冲); 镜像只用画像0
-                const attempt = function (profile) {
-                    const q = asyncHttp(host + path, {headers: docHeaders(host, profile), timeout: timeoutMs});
-                    if (!q) return null;
-                    return q.then(function (r) {
-                        saveCookie(host, r);
-                        if (r && r.code === 403 && profile === 0 && host === HOSTS[0]) {
-                            attempts.push(host.replace("https://", "") + " 403p0/" + (Date.now() - t0) + "ms换画像");
-                            return attempt(1) || r;
-                        }
-                        return r;
-                    });
-                };
-                const p = attempt(0);
-                if (!p) {
-                    attempts.push(host.replace("https://", "") + " 无异步");
-                    failed++; lastErr = new Error("无异步http");
-                    if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
-                    return;
-                }
-                p.then(function (r) {
-                    const ms = Date.now() - t0;
-                    const bad = validPage(r, path);
-                    attempts.push(host.replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
-                    if (bad) {
-                        noteHost(host, ms, false); failed++;
-                        lastErr = new Error(bad + " " + host);
-                        if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
-                        return;
+        if (!hosts.length) { finish(reject, new Error("无可用host")); return; }
+        hosts.forEach(function (host) {
+            const t0 = Date.now();
+            const attempt = function (profile, aeGzip) {
+                const hdrs = docHeaders(host, profile);
+                if (aeGzip) hdrs["Accept-Encoding"] = "gzip, deflate";
+                const q = asyncHttp(host + path, {headers: hdrs, timeout: timeoutMs});
+                if (!q) return null;
+                return q.then(function (r) {
+                    saveCookie(host, r);
+                    if (r && r.code === 403 && profile === 0 && host === HOSTS[0]) {
+                        attempts.push(host.replace("https://", "") + " 403p0/" + (Date.now() - t0) + "ms换画像");
+                        return attempt(1, true) || r;
                     }
-                    noteHost(host, ms, true);
-                    finish(resolve, {html: r.content, host: host, t: Date.now(), ms: ms});
-                }, function (e) {
-                    const ms = Date.now() - t0;
-                    attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
-                    noteHost(host, ms, false); failed++;
-                    lastErr = e;
-                    if (failed >= hosts.length) finish(reject, lastErr); else launchNext();
+                    // 全AE下壳若不解br/zstd会拿到乱码(200但无标记): 同host换gzip重试一次
+                    if (r && r.code < 400 && !aeGzip && profile === 0 && validPage(r, path)) {
+                        attempts.push(host.replace("https://", "") + " 乱码/" + (Date.now() - t0) + "ms换gzip");
+                        return attempt(0, true) || r;
+                    }
+                    return r;
                 });
             };
-            launchers[i] = launch;
-            if (i === 0 || typeof setTimeout !== "function") launch();
-            else timers[i] = setTimeout(launch, i * (hedgeMs || 600));
+            let p = null;
+            try { p = attempt(0, false); } catch (e) { p = Promise.reject(e); }
+            if (!p) {
+                attempts.push(host.replace("https://", "") + " 无异步");
+                failed++; lastErr = new Error("无异步http");
+                if (failed >= hosts.length) finish(reject, lastErr);
+                return;
+            }
+            p.then(function (r) {
+                const ms = Date.now() - t0;
+                const bad = validPage(r, path);
+                attempts.push(host.replace("https://", "") + " " + (bad || r.code) + "/" + ms + "ms");
+                if (bad) {
+                    noteHost(host, ms, false); failed++;
+                    lastErr = new Error(bad + " " + host);
+                    if (failed >= hosts.length) finish(reject, lastErr);
+                    return;
+                }
+                noteHost(host, ms, true);
+                finish(resolve, {html: r.content, host: host, t: Date.now(), ms: ms});
+            }, function (e) {
+                const ms = Date.now() - t0;
+                attempts.push(host.replace("https://", "") + " ERR/" + ms + "ms");
+                noteHost(host, ms, false); failed++;
+                lastErr = e;
+                if (failed >= hosts.length) finish(reject, lastErr);
+            });
         });
     });
 }
@@ -232,10 +240,9 @@ async function fetchPage(path, budgetMs, useCache) {
     const hosts = rankedHosts();
     const attempts = [];
     let lastErr = null, asyncOk = true;
-    // ddys.io 独占先发 1.5s(网页秒开, 正常不触发镜像), 没回来才对冲镜像竞速;
-    // 总硬截止 budgetMs, 壳不认 timeout 也绝不挂几分钟。
+    // v7: ddys+镜像全并行竞速首个有效胜出; 总硬截止 budgetMs, 壳不认 timeout 也绝不挂。
     try {
-        const out = await raceHosts(hosts, path, Math.max(800, deadline - Date.now()), attempts, 1500);
+        const out = await raceHosts(hosts, path, Math.max(800, deadline - Date.now()), attempts);
         goodHost = out.host;
         lastAttempts = attempts.join(" > ") + " 胜出" + out.host.replace("https://", "") + "/" + out.ms + "ms";
         if (useCache) pageCache[path] = out;
