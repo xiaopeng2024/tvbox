@@ -853,17 +853,20 @@ const logic = {
     async searchContent(wd, quick, pg) {
         const keyword = String(wd || "").trim();
         if (!keyword) return emptyPage(1);
+        // 切源 quickSearch 总预算5s(双域名串行封顶), 失败回空让面板打开
+        const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
+        const deadline = Date.now() + 4800;
         try {
             return await paged("search:" + keyword, pg || "1", async function (cursor, limit) {
                 const q = {q: keyword, limit: String(limit)};
                 if (cursor) q.cursor = cursor;
-                const data = await tv("search.works", {}, q);
+                const data = await tv("search.works", {}, q, null, null, deadline);
                 return {
                     list: (data.items || []).filter(function (w) { return w.is_playable !== false; }).map(vodOf),
                     has_more: !!data.has_more, next_cursor: data.next_cursor || ""
                 };
             });
-        } catch (e) { return diagPage(pg, "搜索", e); }
+        } catch (e) { return isQuick ? emptyPage(pg) : diagPage(pg, "搜索", e); }
     },
     async playerContent(flag, id) {
         try {
