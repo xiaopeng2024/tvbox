@@ -1,5 +1,5 @@
 // 厂长资源 (4kcz.com / czzy.site / cz4k.com / czzy.top) CatVod JS 源
-// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不修改 dual.js。
+// 仅依赖 lib/dual.js 既有的 {dual, http, httpFull}，不修改 dual.js / aptv.js。
 import {dual, http, httpFull} from "../lib/dual.js";
 
 const HOSTS = [
@@ -30,7 +30,7 @@ const PROFILES = [
     })
 ];
 
-/* ---------------- 分类/筛选字典（对齐站点实测导航） ---------------- */
+/* ---------------- 分类/筛选字典 ---------------- */
 const CLASSES = [
     ["movie_bt", "全部"],
     ["zuixindianying", "最新电影"],
@@ -82,7 +82,7 @@ function filters() {
 
 /* ---------------- 工具 ---------------- */
 function errText(e, maxLen) {
-    const lim = maxLen || 240;
+    const lim = maxLen || 280;
     const s = e && e.message ? String(e.message) : String(e || "未知错误");
     return s.length > lim ? s.slice(0, lim) : s;
 }
@@ -137,7 +137,12 @@ function shortTag(html, code) {
     const raw = String(html || "");
     const tm = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     const title = tm ? stripTags(tm[1]).slice(0, 24) : "";
-    return "c" + code + "/L" + raw.length + (title ? "/T:" + title : "");
+    let hint = "";
+    const mi = raw.indexOf("/movie/");
+    if (mi >= 0) {
+        hint = " @" + raw.slice(Math.max(0, mi - 50), mi + 90).replace(/\s+/g, " ").replace(/</g, "[").replace(/>/g, "]");
+    }
+    return "c" + code + "/L" + raw.length + (title ? "/T:" + title : "") + hint;
 }
 
 /* ---------------- 纯 JS AES（AES-128/192/256 CBC/CTR/GCM） ---------------- */
@@ -628,12 +633,10 @@ function extractRedirect(html, host, curUrl) {
 function isSafeLineDynamic(html) {
     return /raw_key\s*=\s*\[/i.test(html) && /encrypted\s*=\s*new\s+Uint8Array/i.test(html);
 }
-
-// 剥离内联的 webpack 版 node-forge（纯字符串定位，零正则回溯开销）
 function stripInlineForge(body) {
     if (body.indexOf("typeof exports") >= 0 && body.indexOf(".forge=") >= 0) {
         const marker = "}])}));";
-        const idx = body.indexOf(marker);
+        const idx = body.lastIndexOf(marker);
         if (idx > 0) return body.slice(idx + marker.length).trim();
     }
     return body;
@@ -841,7 +844,6 @@ async function runDynamicSandbox(scripts, html, host, curUrl, useSubtle) {
         requestAnimationFrame: setTimeoutFn,
         console: {log: noop, warn: noop, error: noop, info: noop, debug: noop},
         addEventListener: (ev, fn) => { if (typeof fn === "function") loadHandlers.push(fn); },
-        // 雷池动态加密页常见全局回调与对象预置
         onShowContainer: noop,
         onPass: noop,
         onFail: () => { lastExecErr = lastExecErr || "onFail触发"; },
@@ -889,9 +891,9 @@ async function runDynamicSandbox(scripts, html, host, curUrl, useSubtle) {
 }
 
 async function tryUnwrapHtml(html, host, curUrl) {
-    if (!html || /\/movie\/[^"']+?\.html/i.test(html) || /\/v_play\/[^"']+?\.html/i.test(html)) {
-        return {html: html};
-    }
+    if (!html || /\/v_play\/[^"']+?\.html/i.test(html)) return {html: html};
+    if (!isSafeLineDynamic(html) && parseList(html, host).length > 0) return {html: html};
+
     const scripts = [];
     const sRe = /<script([^>]*)>([\s\S]*?)<\/script>/gi;
     let sm;
@@ -902,14 +904,12 @@ async function tryUnwrapHtml(html, host, curUrl) {
         if (type && !/javascript|ecmascript/i.test(type)) continue;
         let body = sm[2].replace(/^\s*<!--/, "").replace(/-->\s*$/, "").trim();
         if (!body) continue;
-        // 跳过纯 UI 提示脚本，避免污染 onShowContainer/onFail
         if (/window\.onShowContainer\s*=/.test(body) && !/raw_key|encrypted|cookie|location/.test(body)) continue;
         body = stripInlineForge(body);
         if (body) scripts.push(body);
     }
     if (!scripts.length) return {html: html};
 
-    // 优先无 crypto.subtle（触发雷池同步 forge 分支）；未产出正文再切 crypto.subtle 异步分支
     const r1 = await runDynamicSandbox(scripts, html, host, curUrl, false);
     if ((r1.html && r1.html !== html) || r1.redirect || r1.reload) return r1;
     const r2 = await runDynamicSandbox(scripts, html, host, curUrl, true);
@@ -918,6 +918,127 @@ async function tryUnwrapHtml(html, host, curUrl) {
 }
 
 const WAF_RE = /safeline|slg-title|人机验证|正在进行人机识别|访问已被拦截|Just a moment|cf-browser-verification|Attention Required/i;
+
+/* ---------------- 双通道列表解析（兼容 <li> 切块与任意容器 <a> 聚合） ---------------- */
+function extractImgPic(block, host) {
+    const imgRe = /<img[^>]*>/gi;
+    let im;
+    while ((im = imgRe.exec(block)) !== null) {
+        const tag = im[0];
+        const candidates = [
+            attr(tag, "data-original"),
+            attr(tag, "data-src"),
+            attr(tag, "data-lazy-src"),
+            attr(tag, "data-echo"),
+            attr(tag, "src")
+        ];
+        for (let i = 0; i < candidates.length; i++) {
+            const pic = absUrl(candidates[i], host);
+            if (pic) return pic;
+        }
+    }
+    return "";
+}
+function extractBlockName(block, aTag, aInner) {
+    const img = block.match(/<img[^>]*>/i);
+    let name = img ? (attr(img[0], "alt") || attr(img[0], "title")) : "";
+    if (!name) {
+        const h = block.match(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/i) ||
+                  block.match(/class=["'][^"']*(?:dytit|title|name)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|p|a|span)>/i);
+        name = h ? stripTags(h[1]) : "";
+    }
+    if (!name && aTag) name = attr(aTag, "title");
+    if (!name && aInner) name = stripTags(aInner);
+    return stripTags(name);
+}
+function extractBlockRemarks(block) {
+    const m = block.match(/<div[^>]+class=["'][^"']*(?:jidi|hdinfo|rating|dbscore)[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+              block.match(/class=["'][^"']*(?:jidi|hdinfo|pic-text|note)[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span|p)>/i);
+    return m ? stripTags(m[1]) : "";
+}
+
+function parseList(html, host) {
+    const raw = String(html || "");
+    const list = [];
+    const byId = {};
+
+    function upsert(id, name, pic, remarks) {
+        if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return;
+        const cleanName = stripTags(name);
+        if (byId[id]) {
+            const item = byId[id];
+            if (!item.vod_name && cleanName) item.vod_name = cleanName;
+            if (!item.vod_pic && pic) item.vod_pic = pic;
+            if (!item.vod_remarks && remarks) item.vod_remarks = remarks;
+            return;
+        }
+        if (!cleanName && !pic) return;
+        const obj = {
+            vod_id: id,
+            vod_name: cleanName,
+            vod_pic: pic || "",
+            vod_remarks: remarks || ""
+        };
+        byId[id] = obj;
+        list.push(obj);
+    }
+
+    // 通道1：按 <li 切块扫描（零复杂正则回溯，兼容未闭合/嵌套 <li>）
+    const parts = raw.split(/<li(?:\s[^>]*)?>/i);
+    for (let i = 1; i < parts.length; i++) {
+        let seg = parts[i];
+        const endIdx = seg.search(/<\/li>/i);
+        if (endIdx >= 0) seg = seg.slice(0, endIdx);
+        else if (seg.length > 2500) seg = seg.slice(0, 2500);
+
+        const am = seg.match(/<a\b[^>]*href\s*=\s*["']?([^"'\s>#]*\/movie\/([^"'\s>/?#]+?)\.html)(?:["'\s>]|$)/i);
+        if (!am) continue;
+        if (/#(?:respond|comments)/i.test(seg.slice(0, seg.indexOf(am[0]) + am[0].length + 20))) continue;
+
+        const id = am[2];
+        const aFull = seg.match(/<a\b[^>]*href\s*=\s*["']?[^"'\s>#]*\/movie\/[^"'\s>/?#]+?\.html[^>]*>([\s\S]*?)<\/a>/i);
+        const name = extractBlockName(seg, am[0], aFull ? aFull[1] : "");
+        const pic = extractImgPic(seg, host);
+        const remarks = extractBlockRemarks(seg);
+        if (name) upsert(id, name, pic, remarks);
+    }
+
+    if (list.length) return list;
+
+    // 通道2：全局 <a> 链接扫描 + 同 id 聚合（兼容非 <li> 的 div/article 布局）
+    const aRe = /<a\b([^>]*href\s*=\s*["']?([^"'\s>]*\/movie\/([^"'\s>/?#]+?)\.html[^"'\s>]*)["']?[^>]*)>([\s\S]*?)<\/a>/gi;
+    let m;
+    while ((m = aRe.exec(raw)) !== null) {
+        const href = m[2] || "";
+        if (/#(?:respond|comments)/i.test(href)) continue;
+        const id = m[3];
+        const aTag = "<a " + m[1] + ">";
+        const aInner = m[4] || "";
+
+        // 取当前链接前后小窗口辅助找封面和备注（限制不跨越其他电影链接）
+        const winStart = Math.max(0, m.index - 220);
+        const winEnd = Math.min(raw.length, m.index + m[0].length + 320);
+        const win = raw.slice(winStart, winEnd);
+        const pic = extractImgPic(aInner, host) || extractImgPic(win, host);
+        const name = extractBlockName(aInner, aTag, aInner) || extractBlockName(win, aTag, aInner);
+        const remarks = extractBlockRemarks(aInner) || extractBlockRemarks(win);
+        upsert(id, name, pic, remarks);
+    }
+
+    return list.filter(it => it.vod_name);
+}
+
+function hasNext(html, pg) {
+    if (/class=["'][^"']*pagenavi[^"']*["'][\s\S]*?(?:下一页|next)/i.test(html)) return true;
+    return new RegExp("/page/" + (pg + 1) + "(?:[\"'/]|$)").test(html);
+}
+function pageResult(list, pg, more) {
+    return {
+        list: list, page: pg, pagecount: more ? 999 : pg,
+        limit: Math.max(list.length, 1),
+        total: more ? 999 * 20 : (pg - 1) * 20 + list.length
+    };
+}
 
 async function fetchPage(path, validator) {
     const hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS;
@@ -960,7 +1081,7 @@ async function fetchPage(path, validator) {
                         continue;
                     }
                     const dyn = isSafeLineDynamic(html);
-                    if (res.code < 400 && html.length >= 50 && (dyn || (!WAF_RE.test(html) && (!validator || !validator(html))))) {
+                    if (res.code < 400 && html.length >= 50 && (dyn || (!WAF_RE.test(html) && (!validator || !validator(html, host))))) {
                         const unwrapped = await tryUnwrapHtml(html, host, url);
                         if (unwrapped.err) unwrapErr = unwrapped.err;
                         if (unwrapped.redirect) {
@@ -988,15 +1109,15 @@ async function fetchPage(path, validator) {
                     throw new Error("解包失败(" + shortTag(html, code) + ":" + unwrapErr + ")");
                 }
                 if (WAF_RE.test(html)) throw new Error("WAF(" + shortTag(html, code) + ")");
-                if (validator && !validator(html)) {
-                    throw new Error("无效(" + shortTag(html, code) + ")");
+                if (validator && !validator(html, host)) {
+                    throw new Error("无片单(" + shortTag(html, code) + ")");
                 }
 
                 goodHost = host;
                 goodProfile = pi;
                 return {host: host, html: html};
             } catch (e) {
-                const em = errText(e, 200);
+                const em = errText(e, 240);
                 if (host === goodHost && pi === goodProfile) {
                     goodHost = "";
                     goodProfile = -1;
@@ -1010,71 +1131,8 @@ async function fetchPage(path, validator) {
     throw new Error("[" + path + "] " + errs.join(" | "));
 }
 
-/* ---------------- 列表解析 ---------------- */
-function parseList(html, host) {
-    const list = [];
-    const seen = {};
-    const liRe = /<li(?:\s[^>]*)?>(?:(?!<li\b)[\s\S])*?<\/li>/gi;
-    let m;
-    while ((m = liRe.exec(html)) !== null) {
-        const li = m[0];
-        const a = li.match(/<a[^>]+href=["']([^"']*\/movie\/[^"']+?\.html)["'][^>]*>/i);
-        if (!a) continue;
-        const id = a[1].replace(/.*?\/movie\//, "").replace(/\.html.*$/, "");
-        if (!id || seen[id]) continue;
-
-        const img = li.match(/<img[^>]*>/i);
-        let name = img ? attr(img[0], "alt") : "";
-        if (!name) {
-            const h = li.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i) ||
-                      li.match(/class=["'][^"']*dytit[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|div|p|a)>/i);
-            name = h ? stripTags(h[1]) : "";
-        }
-        if (!name) name = attr(a[0], "title");
-        if (!name) continue;
-        seen[id] = 1;
-
-        let pic = "";
-        if (img) {
-            const candidates = [
-                attr(img[0], "data-original"),
-                attr(img[0], "data-src"),
-                attr(img[0], "data-lazy-src"),
-                attr(img[0], "src")
-            ];
-            for (let i = 0; i < candidates.length; i++) {
-                pic = absUrl(candidates[i], host);
-                if (pic) break;
-            }
-        }
-
-        const jidi = li.match(/<div[^>]+class=["'][^"']*jidi[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
-                     li.match(/class=["'][^"']*jidi[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span)>/i);
-        const hd = li.match(/<div[^>]+class=["'][^"']*hdinfo[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
-                   li.match(/class=["'][^"']*hdinfo[^"']*["'][^>]*>([\s\S]*?)<\/(?:div|span)>/i);
-        list.push({
-            vod_id: id,
-            vod_name: stripTags(name),
-            vod_pic: pic,
-            vod_remarks: stripTags(jidi ? jidi[1] : (hd ? hd[1] : ""))
-        });
-    }
-    return list;
-}
-function hasNext(html, pg) {
-    if (/class=["'][^"']*pagenavi[^"']*["'][\s\S]*?(?:下一页|next)/i.test(html)) return true;
-    return new RegExp("/page/" + (pg + 1) + "(?:[\"'/]|$)").test(html);
-}
-function pageResult(list, pg, more) {
-    return {
-        list: list, page: pg, pagecount: more ? 999 : pg,
-        limit: Math.max(list.length, 1),
-        total: more ? 999 * 20 : (pg - 1) * 20 + list.length
-    };
-}
-
 /* ---------------- 业务 ---------------- */
-const hasMovies = html => /\/movie\/[^"']+?\.html/i.test(html);
+const hasValidList = (html, host) => parseList(html, host || HOSTS[0]).length > 0;
 
 function buildCategoryPaths(tid, page, tag) {
     const pgSuf = page > 1 ? "/page/" + page : "";
@@ -1108,15 +1166,15 @@ const logic = {
         };
     },
     async homeVideoContent() {
-        const paths = ["/", "/movie_bt/"];
+        const paths = ["/", "/movie_bt/", "/zuixindianying"];
         const errs = [];
         for (let i = 0; i < paths.length; i++) {
             try {
-                const r = await fetchPage(paths[i], hasMovies);
+                const r = await fetchPage(paths[i], hasValidList);
                 const list = parseList(r.html, r.host);
                 if (list.length) return {list: list};
-                errs.push("[" + paths[i] + "] 空列表");
-            } catch (e) { errs.push(errText(e, 320)); }
+                errs.push("[" + paths[i] + "] 空列表(" + shortTag(r.html, 200) + ")");
+            } catch (e) { errs.push(errText(e, 340)); }
         }
         return {list: [diagItem("首页", new Error(errs.join("\n")))]};
     },
@@ -1129,11 +1187,11 @@ const logic = {
 
         for (let i = 0; i < paths.length; i++) {
             try {
-                const r = await fetchPage(paths[i], hasMovies);
+                const r = await fetchPage(paths[i], hasValidList);
                 const list = parseList(r.html, r.host);
                 if (list.length) return pageResult(list, page, hasNext(r.html, page));
-                errs.push("[" + paths[i] + "] 列表为空");
-            } catch (e) { errs.push(errText(e, 360)); }
+                errs.push("[" + paths[i] + "] 列表为空(" + shortTag(r.html, 200) + ")");
+            } catch (e) { errs.push(errText(e, 380)); }
         }
         return diagPage("分类", new Error(errs.join("\n")));
     },
@@ -1318,7 +1376,7 @@ const logic = {
                     if (content && content.url)
                         return {parse: 0, url: content.url, header: {"User-Agent": UA_PC, "Referer": src}};
                 }
-                const direct = ih.match(/["']?url["']?\s*[:=]\s*['"](https?:\\?\/\\?\/[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
+                const direct = ih.match(/["']?(?:url|src)["']?\s*[:=]\s*['"](https?:\\?\/\\?\/[^'"]+(?:\.(?:m3u8|mp4|flv|mkv)|ctyunxs\.cn)[^'"]*)['"]/i);
                 if (direct) {
                     return {
                         parse: 0,
@@ -1345,7 +1403,7 @@ const logic = {
             } catch (e) {}
         }
 
-        const direct = html.match(/['"](https?:\\?\/\\?\/[^'"]+\.(?:m3u8|mp4)[^'"]*)['"]/i);
+        const direct = html.match(/['"](https?:\\?\/\\?\/[^'"]+(?:\.(?:m3u8|mp4|flv|mkv)|ctyunxs\.cn)[^'"]*)['"]/i);
         if (direct) {
             return {
                 parse: 0,
