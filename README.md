@@ -5,7 +5,7 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@da9f954212830cef8c6ff44482f9d921839fd43c/config.json
+https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@39727acddaf5968c90a0370f1cad5665b81d8539/config.json
 https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 ```
@@ -18,7 +18,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 | 源 | 文件 | 说明 |
 | --- | --- | --- |
-| 苹果影视 | `js/aptv.js` | aptv8.com，CatVod JS 源（经 lib/dual.js 兼容新旧壳）；home 静态返回零请求，分类/搜索/详情/播放串行容错；大类：热门/电影/电视剧/动漫/短剧/综艺/漫剧/海外剧；大类下挂板块、地区、年份、标签、更新状态、排序筛选。封面为站点加密图片，壳内不显示封面。接口失败时列表会显示一条「⚠ 苹果影视请求失败（截图发我）」诊断条目，备注里带失败阶段和错误信息（诊断用，成功时不出现） |
+| 苹果影视 | `js/aptv.js` | aptv8.com，CatVod JS 源（经 lib/dual.js 兼容新旧壳）；home 静态返回零请求，分类/搜索/详情/播放串行容错；大类：热门/电影/电视剧/动漫/短剧/综艺/漫剧/海外剧；大类下挂板块、地区、年份、标签、更新状态、排序筛选。封面为站点加密 .tvi 图片，vod_pic 走壳本地代理、源内 proxy 解密（TVIMAGE1/AES-256-GCM）后返回，列表/搜索/详情均显示封面。接口失败时列表会显示一条「⚠ 苹果影视请求失败（截图发我）」诊断条目，备注里带失败阶段和错误信息（诊断用，成功时不出现） |
 
 ## 目录
 
