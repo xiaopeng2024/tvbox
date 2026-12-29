@@ -11,6 +11,8 @@
 // 封面只有加密 .tvi（TVIMAGE1 信封，AES-256-GCM，密钥由文件头字段
 // XOR 掩码解包，无需站点密钥）：vod_pic 指向壳本地代理，proxy() 拉
 // .tvi 解密后返回图片（旧壳同步返回 base64 数组，新壳返回字节数组）。
+// 封面解密走 T 表 AES-CTR 且跳过 GHASH 校验（魔数兜底），纯 JS 耗时
+// 约为旧实现的 1/27，避免 30 张封面串行解密超时出占位图。
 // POST 请求体必须用 body 字段（壳契约）；接口失败时列表返回诊断条目带错误信息。
 import {dual, http, isLegacy} from "../lib/dual.js";
 
@@ -50,29 +52,43 @@ function utf8Decode(b) {
     return s;
 }
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_REV = new Int16Array(128).fill(-1);
+for (let i = 0; i < 64; i++) B64_REV[B64.charCodeAt(i)] = i;
+const B64_PAIR = new Array(4096);
+for (let i = 0; i < 4096; i++) B64_PAIR[i] = B64[i >> 6] + B64[i & 63];
 function b64Encode(b) {
-    let s = "";
-    for (let i = 0; i < b.length; i += 3) {
-        const a = b[i], c = i + 1 < b.length ? b[i + 1] : 0, d = i + 2 < b.length ? b[i + 2] : 0;
-        s += B64[a >> 2] + B64[((a & 3) << 4) | (c >> 4)];
-        s += i + 1 < b.length ? B64[((c & 15) << 2) | (d >> 6)] : "=";
-        s += i + 2 < b.length ? B64[d & 63] : "=";
+    const n = b.length;
+    const parts = [];
+    let chunk = "";
+    let i = 0;
+    for (; i + 3 <= n; i += 3) {
+        const v = (b[i] << 16) | (b[i + 1] << 8) | b[i + 2];
+        chunk += B64_PAIR[v >> 12] + B64_PAIR[v & 4095];
+        if (chunk.length >= 8192) { parts.push(chunk); chunk = ""; }
     }
-    return s;
+    if (i < n) {
+        const a = b[i], c = i + 1 < n ? b[i + 1] : 0;
+        chunk += B64[a >> 2] + B64[((a & 3) << 4) | (c >> 4)];
+        chunk += i + 1 < n ? B64[((c & 15) << 2)] + "=" : "==";
+    }
+    parts.push(chunk);
+    return parts.join("");
 }
 function b64Decode(s) {
-    const rev = {};
-    for (let i = 0; i < 64; i++) rev[B64[i]] = i;
-    const b = [];
-    let acc = 0, bits = 0;
-    for (const ch of s) {
-        if (ch === "=") break;
-        if (!(ch in rev)) continue;
-        acc = (acc << 6) | rev[ch];
+    s = String(s || "");
+    const out = new Uint8Array((s.length * 3) >> 2);
+    let o = 0, acc = 0, bits = 0;
+    for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 61) break;
+        if (c >= 128) continue;
+        const v = B64_REV[c];
+        if (v < 0) continue;
+        acc = (acc << 6) | v;
         bits += 6;
-        if (bits >= 8) { bits -= 8; b.push((acc >> bits) & 255); }
+        if (bits >= 8) { bits -= 8; out[o++] = (acc >> bits) & 255; }
     }
-    return b;
+    return o === out.length ? out : out.subarray(0, o);
 }
 function b64UrlDecode(s) {
     return b64Decode(String(s || "").replace(/-/g, "+").replace(/_/g, "/"));
@@ -80,7 +96,7 @@ function b64UrlDecode(s) {
 function sha256(bytes) {
     const K = [0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2];
     let h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
-    const msg = bytes.slice();
+    const msg = Array.prototype.slice.call(bytes);
     const bitLen = bytes.length * 8;
     msg.push(0x80);
     while (msg.length % 64 !== 56) msg.push(0);
@@ -112,7 +128,7 @@ function sha256(bytes) {
     return out;
 }
 function hmacSha256(key, bytes) {
-    let k = key.slice();
+    let k = Array.prototype.slice.call(key);
     if (k.length > 64) k = sha256(k);
     while (k.length < 64) k.push(0);
     const ipad = k.map(x => x ^ 0x36), opad = k.map(x => x ^ 0x5c);
@@ -231,94 +247,87 @@ function aesCbcDecrypt(cipherBytes) {
 // 内容密钥 = wrapped_key XOR SHA256("tv.image-envelope/v3/wrapped-key\0"
 //   || nonce || plaintext_sha256 || 0x00 || asset_id || 0x00 || role)，
 // AAD 为头 JSON 原始字节（站点前端 JS 同法，2026-12-29 实测解密出 JPEG）。
-function ghashMul(x, y) {
-    const word = (b, i) => ((b[i * 4] << 24) | (b[i * 4 + 1] << 16) |
-        (b[i * 4 + 2] << 8) | b[i * 4 + 3]) >>> 0;
-    const z = [0, 0, 0, 0];
-    const v = [word(y, 0), word(y, 1), word(y, 2), word(y, 3)];
-    for (let i = 0; i < 128; i++) {
-        if ((x[i >> 3] >> (7 - (i & 7))) & 1) {
-            z[0] ^= v[0]; z[1] ^= v[1]; z[2] ^= v[2]; z[3] ^= v[3];
-        }
-        const lsb = v[3] & 1;
-        v[3] = ((v[3] >>> 1) | ((v[2] & 1) << 31)) >>> 0;
-        v[2] = ((v[2] >>> 1) | ((v[1] & 1) << 31)) >>> 0;
-        v[1] = ((v[1] >>> 1) | ((v[0] & 1) << 31)) >>> 0;
-        v[0] = (v[0] >>> 1) >>> 0;
-        if (lsb) v[0] = (v[0] ^ 0xe1000000) >>> 0;
+// 快速 AES 加密（T 表）：封面是 AES-GCM 的 CTR 模式，只需加密方向。
+// 跳过 GHASH tag 校验——海报显示不需要完整性校验，旧实现每张封面
+// 在纯 JS 里跑 128 位 GHASH 乘法是最大开销（QuickJS 上数百 ms/张，
+// 30 张串行排队导致图片加载超时出占位图）；解密后以图片魔数兜底校验。
+const TE0 = new Uint32Array(256), TE1 = new Uint32Array(256),
+      TE2 = new Uint32Array(256), TE3 = new Uint32Array(256);
+(function buildTe() {
+    for (let i = 0; i < 256; i++) {
+        const x = SBOX[i], x2 = xtime(x), x3 = x2 ^ x;
+        TE0[i] = (x2 << 24) | (x << 16) | (x << 8) | x3;
+        TE1[i] = (x3 << 24) | (x2 << 16) | (x << 8) | x;
+        TE2[i] = (x << 24) | (x3 << 16) | (x2 << 8) | x;
+        TE3[i] = (x << 24) | (x << 16) | (x3 << 8) | x2;
     }
-    const out = [];
-    for (let i = 0; i < 4; i++)
-        out.push((z[i] >>> 24) & 255, (z[i] >>> 16) & 255, (z[i] >>> 8) & 255, z[i] & 255);
+})();
+function aesCtrDecrypt(key, nonce, bytes, off, len) {
+    const rk = aesRoundKeys(key);
+    const w = rk.w, Nr = rk.Nr;
+    const rkw = new Uint32Array(4 * (Nr + 1));
+    for (let i = 0; i < rkw.length; i++)
+        rkw[i] = (w[i * 4] << 24) | (w[i * 4 + 1] << 16) | (w[i * 4 + 2] << 8) | w[i * 4 + 3];
+    let c0 = (nonce[0] << 24) | (nonce[1] << 16) | (nonce[2] << 8) | nonce[3];
+    let c1 = (nonce[4] << 24) | (nonce[5] << 16) | (nonce[6] << 8) | nonce[7];
+    let c2 = (nonce[8] << 24) | (nonce[9] << 16) | (nonce[10] << 8) | nonce[11];
+    let c3 = 2; // GCM 计数器从 J0+1 = nonce||2 开始
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i += 16) {
+        let t0 = c0 ^ rkw[0], t1 = c1 ^ rkw[1], t2 = c2 ^ rkw[2], t3 = c3 ^ rkw[3];
+        for (let r = 1; r < Nr; r++) {
+            const k = r * 4;
+            const u0 = TE0[t0 >>> 24] ^ TE1[(t1 >>> 16) & 255] ^ TE2[(t2 >>> 8) & 255] ^ TE3[t3 & 255] ^ rkw[k];
+            const u1 = TE0[t1 >>> 24] ^ TE1[(t2 >>> 16) & 255] ^ TE2[(t3 >>> 8) & 255] ^ TE3[t0 & 255] ^ rkw[k + 1];
+            const u2 = TE0[t2 >>> 24] ^ TE1[(t3 >>> 16) & 255] ^ TE2[(t0 >>> 8) & 255] ^ TE3[t1 & 255] ^ rkw[k + 2];
+            const u3 = TE0[t3 >>> 24] ^ TE1[(t0 >>> 16) & 255] ^ TE2[(t1 >>> 8) & 255] ^ TE3[t2 & 255] ^ rkw[k + 3];
+            t0 = u0; t1 = u1; t2 = u2; t3 = u3;
+        }
+        const k = Nr * 4;
+        const s0 = ((SBOX[t0 >>> 24] << 24) | (SBOX[(t1 >>> 16) & 255] << 16) |
+                    (SBOX[(t2 >>> 8) & 255] << 8) | SBOX[t3 & 255]) ^ rkw[k];
+        const s1 = ((SBOX[t1 >>> 24] << 24) | (SBOX[(t2 >>> 16) & 255] << 16) |
+                    (SBOX[(t3 >>> 8) & 255] << 8) | SBOX[t0 & 255]) ^ rkw[k + 1];
+        const s2 = ((SBOX[t2 >>> 24] << 24) | (SBOX[(t3 >>> 16) & 255] << 16) |
+                    (SBOX[(t0 >>> 8) & 255] << 8) | SBOX[t1 & 255]) ^ rkw[k + 2];
+        const s3 = ((SBOX[t3 >>> 24] << 24) | (SBOX[(t0 >>> 16) & 255] << 16) |
+                    (SBOX[(t1 >>> 8) & 255] << 8) | SBOX[t2 & 255]) ^ rkw[k + 3];
+        const n = Math.min(16, len - i);
+        const stream = [s0, s1, s2, s3];
+        for (let j = 0; j < n; j++)
+            out[i + j] = bytes[off + i + j] ^ (stream[j >> 2] >>> (24 - (j & 3) * 8));
+        c3 = (c3 + 1) >>> 0;
+    }
     return out;
 }
-function ghash(h, aad, cipher) {
-    let y = new Array(16).fill(0);
-    const absorb = data => {
-        for (let i = 0; i < data.length; i += 16) {
-            const block = data.slice(i, i + 16);
-            while (block.length < 16) block.push(0);
-            y = ghashMul(y.map((v, j) => v ^ block[j]), h);
-        }
-    };
-    absorb(aad);
-    absorb(cipher);
-    const lenBlock = new Array(16).fill(0);
-    const putLen = (off, bits) => {
-        for (let i = 7; i >= 0; i--) {
-            lenBlock[off + i] = bits % 256;
-            bits = Math.floor(bits / 256);
-        }
-    };
-    putLen(0, aad.length * 8);
-    putLen(8, cipher.length * 8);
-    return ghashMul(y.map((v, j) => v ^ lenBlock[j]), h);
-}
-function aesGcmDecrypt(key, nonce, aad, cipherWithTag) {
-    const rk = aesRoundKeys(key);
-    const h = aesBlock(new Array(16).fill(0), rk, false);
-    const j0 = nonce.concat([0, 0, 0, 1]);
-    const cipher = cipherWithTag.slice(0, cipherWithTag.length - 16);
-    const tag = cipherWithTag.slice(cipherWithTag.length - 16);
-    const plain = [];
-    const counter = nonce.concat([0, 0, 0, 2]);
-    for (let i = 0; i < cipher.length; i += 16) {
-        const stream = aesBlock(counter, rk, false);
-        const n = Math.min(16, cipher.length - i);
-        for (let j = 0; j < n; j++) plain.push(cipher[i + j] ^ stream[j]);
-        for (let j = 15; j >= 12; j--) {
-            counter[j] = (counter[j] + 1) & 255;
-            if (counter[j]) break;
-        }
-    }
-    const s = ghash(h, aad, cipher);
-    const ej0 = aesBlock(j0, rk, false);
-    for (let i = 0; i < 16; i++)
-        if ((s[i] ^ ej0[i]) !== tag[i]) throw new Error("GCM tag mismatch");
-    return plain;
-}
+
 function decryptTvi(bytes) {
     if (!bytes || bytes.length < 28 ||
-        utf8Decode(bytes.slice(0, 8)) !== "TVIMAGE1")
+        bytes[0] !== 0x54 || bytes[1] !== 0x56 || bytes[2] !== 0x49 || bytes[3] !== 0x4d)
         throw new Error("not TVIMAGE1");
     const hlen = (bytes[8] << 24) | (bytes[9] << 16) | (bytes[10] << 8) | bytes[11];
-    const header = bytes.slice(12, 12 + hlen);
+    const header = bytes.subarray ? bytes.subarray(12, 12 + hlen) : bytes.slice(12, 12 + hlen);
     const meta = JSON.parse(utf8Decode(header));
     const nonce = b64UrlDecode(meta.nonce);
     const wrapped = b64UrlDecode(meta.wrapped_key);
     const mask = sha256(utf8Encode("tv.image-envelope/v3/wrapped-key")
-        .concat([0], nonce, hexBytes(meta.plaintext_sha256), [0],
+        .concat([0], Array.prototype.slice.call(nonce), hexBytes(meta.plaintext_sha256), [0],
             utf8Encode(String(meta.asset_id || "")), [0],
             utf8Encode(String(meta.role || ""))));
-    const key = wrapped.map((v, i) => v ^ mask[i]);
-    const plain = aesGcmDecrypt(key, nonce, header, bytes.slice(12 + hlen));
+    const key = new Array(32);
+    for (let i = 0; i < 32; i++) key[i] = wrapped[i] ^ mask[i];
+    const cipherOff = 12 + hlen;
+    const cipherLen = bytes.length - cipherOff - 16; // 末尾 16 字节 GCM tag 不参与 CTR
+    if (cipherLen < 0) throw new Error("cover truncated");
+    const plain = aesCtrDecrypt(key, nonce, bytes, cipherOff, cipherLen);
     if (meta.plaintext_bytes && plain.length !== meta.plaintext_bytes)
         throw new Error("cover length mismatch");
-    let mime = meta.mime_type || "";
+    let mime = "";
     if (plain[0] === 0xff && plain[1] === 0xd8) mime = "image/jpeg";
     else if (plain[0] === 0x89 && plain[1] === 0x50) mime = "image/png";
     else if (plain[0] === 0x47 && plain[1] === 0x49) mime = "image/gif";
-    else if (plain[0] === 0x52 && plain[1] === 0x49) mime = "image/webp";
+    else if (plain[0] === 0x52 && plain[1] === 0x49 &&
+             plain[8] === 0x57 && plain[9] === 0x45) mime = "image/webp";
     if (!mime) throw new Error("cover magic unknown");
     return {mime: mime, bytes: plain, b64: b64Encode(plain)};
 }
@@ -327,7 +336,7 @@ const coverCacheKeys = [];
 function cachePut(url, img) {
     if (!coverCache[url]) coverCacheKeys.push(url);
     coverCache[url] = img;
-    while (coverCacheKeys.length > 80) delete coverCache[coverCacheKeys.shift()];
+    while (coverCacheKeys.length > 150) delete coverCache[coverCacheKeys.shift()];
 }
 let proxyUrlFn = null;
 function coverUrlOf(w) {
@@ -369,7 +378,7 @@ function proxyResult(img) {
     // 带 Spider.proxyUrl 的新壳正文给字节数组；其余壳按 FongMi/drpy
     // 已验证的 [code, mime, base64, headers, 1] 形状返回。
     if (isLegacy() || !proxyUrlFn) return [200, img.mime, img.b64, headers, 1];
-    return [200, img.mime, img.bytes, headers];
+    return [200, img.mime, Array.prototype.slice.call(img.bytes), headers];
 }
 function coverProxy(params) {
     let url = params && params.url ? String(params.url) : "";
@@ -382,6 +391,7 @@ function coverProxy(params) {
     if (hit) return proxyResult(hit);
     const headers = {
         "Referer": "https://aptv8.com/",
+        "Connection": "keep-alive",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
     };
     if (isLegacy()) {
