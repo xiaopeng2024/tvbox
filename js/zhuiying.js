@@ -1,21 +1,29 @@
-// 追影 zhuiying3.cc TVBox JS 源 v1
+// 追影 zhuiying3.cc TVBox JS 源 v2
 // MacCMS 站: 大类 电影/电视剧/动漫/综艺/短剧, 类型/地区/年份/排序筛选嵌套
 // 路径(搜索索引实证): /vodtype/{slug}.html /vodshow/{slug}-{area}-{by}-{class}-----{page}---{year}.html
 //   /video/{code}.html 详情, /play/{code}-{sid}-{nid}.html 播放, 线路 NB/BD/BF/MD/LZ源
 // 官方镜像(发布页 zhuiying.vip): zhuiying1/2/3 .cc/.com 自动切换
-// 注意: 本出口对全部官方镜像空响应(疑 IP/地域拦截), 未能真实站点实测, 结构据搜索索引+MacCMS 通用形态, 待真机验证
+// v2: 真机+本出口动态页全空响应(nginx 444 断连, 静态404页/api closed 可回, 疑 WAF/IP拦截);
+//     扩镜像 5/6/7(搜索索引实证)+http, 每镜像限时轮换+双UA+cookie回放, 诊断带全部尝试记录
 // 规矩: 静态零请求home / pagecount=999 / 失败诊断项 / search≤5s quick回空 / player≤10s
 import {dual, httpFull} from "../lib/dual.js";
 
-const HOSTS = ["https://www.zhuiying3.cc", "https://zhuiying3.cc",
+const HOSTS = ["https://www.zhuiying3.cc", "https://www.zhuiying1.com",
+    "https://www.zhuiying2.com", "https://www.zhuiying3.com",
     "https://www.zhuiying1.cc", "https://www.zhuiying2.cc",
-    "https://www.zhuiying3.com", "https://www.zhuiying1.com", "https://www.zhuiying2.com"];
+    "https://www.zhuiying5.cc", "https://www.zhuiying6.cc", "https://www.zhuiying7.com",
+    "https://www.zhuiying5.com", "https://www.zhuiying6.com", "https://www.zhuiying7.cc",
+    "https://zhuiying3.cc", "http://www.zhuiying3.cc", "http://www.zhuiying1.com"];
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-const DOC_HEADERS = {
-    "User-Agent": UA,
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
-};
+const MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; REDMI K90) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36";
+const PROFILES = [
+    {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8", "Referer": "https://zhuiying.vip/"},
+    {"User-Agent": MOBILE_UA, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9", "Referer": "https://zhuiying.vip/"}
+];
+let cookieJar = "";
+let lastDiag = "";
 let goodHost = HOSTS[0];
 
 const CLASSES = [
@@ -67,8 +75,10 @@ function errText(e) {
     return s.length > 160 ? s.slice(0, 160) : s;
 }
 function diagItem(stage, e) {
-    return {vod_id: "zhuiying-diag", vod_name: "⚠ 追影请求失败（截图发我）",
-        vod_pic: "", vod_remarks: stage + ": " + errText(e)};
+    lastDiag = stage + ": " + String(e && e.message || e || "未知错误");
+    return {vod_id: "zhuiying-diag",
+        vod_name: "⚠ 追影" + stage + "失败 " + errText(e).slice(0, 60),
+        vod_pic: "", vod_remarks: lastDiag.slice(0, 120)};
 }
 function diagPage(pg, stage, e) {
     return {list: [diagItem(stage, e)], page: 1, pagecount: 1, limit: 36, total: 1};
@@ -102,20 +112,29 @@ function pageResult(list, pg, fullSize) {
 async function fetchPage(path, budgetMs) {
     const deadline = Date.now() + (budgetMs || 8000);
     const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
-    let lastErr = null;
+    const attempts = [];
     for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
-        if (remain < 700) break;
+        if (remain < 600) break;
+        const headers = Object.assign({}, PROFILES[i % PROFILES.length]);
+        if (cookieJar) headers["Cookie"] = cookieJar;
         try {
             const r = await httpFull(hosts[i] + path, {
-                headers: DOC_HEADERS, timeout: Math.max(700, Math.min(remain, i === 0 ? remain : 3000))});
-            if (r.code >= 400) throw new Error("HTTP " + r.code + " " + hosts[i]);
-            if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length + " " + hosts[i]);
+                headers: headers, timeout: Math.max(600, Math.min(remain, 2200))});
+            const sc = r.headers && (r.headers["set-cookie"] || r.headers["Set-Cookie"]);
+            if (sc) cookieJar = String(Array.isArray(sc) ? sc[0] : sc).split(";")[0];
+            const len = (r.content || "").length;
+            if (r.code >= 400) { attempts.push(hosts[i] + " HTTP" + r.code + " len=" + len); continue; }
+            if (len < 200 || r.content.trim() === "closed") {
+                attempts.push(hosts[i] + " 空响应 code=" + r.code + " len=" + len); continue;
+            }
             goodHost = hosts[i];
             return {html: r.content, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+        } catch (e) {
+            attempts.push(hosts[i] + " " + errText(e).slice(0, 60));
+        }
     }
-    throw lastErr || new Error("请求失败");
+    throw new Error("全部镜像无数据 [" + attempts.join(" | ") + "] path=" + path);
 }
 
 /* 列表: 详情链接 /video/{code}.html 锚点, 前后窗口取封面/标题/备注 */
@@ -305,6 +324,12 @@ const logic = {
     },
     async detailContent(ids) {
         const code = String(Array.isArray(ids) ? ids[0] : ids || "").trim();
+        if (code === "zhuiying-diag") {
+            return {list: [{vod_id: code, vod_name: "⚠ 追影诊断",
+                vod_pic: "", vod_remarks: "诊断",
+                vod_content: lastDiag || "暂无诊断记录，先打开任意分类再点诊断条目",
+                vod_play_from: "诊断", vod_play_url: "失败$zhuiying-diag"}]};
+        }
         try {
             if (!/^[A-Za-z0-9]+$/.test(code)) throw new Error("详情id非法: " + code);
             const r = await fetchPage("/video/" + code + ".html", 8000);
