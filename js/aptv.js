@@ -12,7 +12,9 @@
 // XOR 掩码解包，无需站点密钥）：vod_pic 指向壳本地代理，proxy() 拉
 // .tvi 解密后返回图片（旧壳同步返回 base64 数组，新壳返回字节数组）。
 // 封面解密走 T 表 AES-CTR 且跳过 GHASH 校验（魔数兜底），纯 JS 耗时
-// 约为旧实现的 1/27，避免 30 张封面串行解密超时出占位图。
+// 约为旧实现的 1/27。壳内 JS 单线程、proxy 串行排队，源里开不了
+// 多线程；靠壳异步 http()（OkHttp 线程池）并行预取本页+下一页封面
+// 入缓存，proxy 命中缓存直接返回（见 prefetchCovers）。
 // POST 请求体必须用 body 字段（壳契约）；接口失败时列表返回诊断条目带错误信息。
 import {dual, http, isLegacy} from "../lib/dual.js";
 
@@ -339,10 +341,69 @@ function decryptTvi(bytes) {
 }
 const coverCache = {};
 const coverCacheKeys = [];
+const coverInflight = {};
 function cachePut(url, img) {
     if (!coverCache[url]) coverCacheKeys.push(url);
-    coverCache[url] = img;
-    while (coverCacheKeys.length > 150) delete coverCache[coverCacheKeys.shift()];
+    // 只存 base64 一份（旧壳 proxy 本来就要 base64；新壳需要字节时
+    // 现场解码），不重复占一份字节数组内存，缓存可多放一倍。
+    coverCache[url] = {mime: img.mime, b64: img.b64};
+    while (coverCacheKeys.length > 300) delete coverCache[coverCacheKeys.shift()];
+}
+const COVER_HEADERS = {
+    "Referer": "https://aptv8.com/",
+    "Connection": "keep-alive",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
+};
+// 封面并行预取（2026-12-29 真机反馈封面慢后加）：jun 壳每个 JS 源
+// 只有一个 QuickJS 上下文 + 单线程 executor，proxy 调用全部串行排队，
+// 同步 req 拉图时整条队列堵住，源代码里开不了多线程。但壳的全局
+// http()（net.js）带 complete 回调时走 OkHttp enqueue 异步请求，
+// 网络拉取在 OkHttp 线程池并行（同域名默认 5 并发）；回调再回
+// executor 解密入缓存。所以分类/搜索返回列表前先把本页+下一页封面
+// 全部异步预取，图片加载器随后调 proxy 时大多命中缓存直接返回，
+// 刷下一页时封面也已提前备好。预取失败不影响列表，proxy 仍可同步拉。
+function prefetchCovers(urls) {
+    try {
+        let fired = 0;
+        for (let i = 0; i < urls.length && fired < 60; i++) {
+            const url = urls[i];
+            if (!url || coverCache[url] || coverInflight[url]) continue;
+            if (!/^https:\/\//.test(url) || url.indexOf(".tvi") < 0) continue;
+            coverInflight[url] = 1;
+            fired++;
+            const done = function (content) {
+                delete coverInflight[url];
+                try {
+                    if (content) cachePut(url, decryptTvi(b64Decode(String(content))));
+                } catch (e) {}
+            };
+            try {
+                if (isLegacy()) {
+                    const g = globalThis.http;
+                    if (typeof g !== "function") { delete coverInflight[url]; continue; }
+                    const p = g(url, {headers: COVER_HEADERS, buffer: 2, timeout: 8000});
+                    if (!p || typeof p.then !== "function") { delete coverInflight[url]; continue; }
+                    p.then(function (res) {
+                        done(typeof res === "string" ? res
+                            : (res && res.content != null ? res.content
+                                : (res && res.body != null ? res.body : "")));
+                    }, function () { delete coverInflight[url]; });
+                } else {
+                    http(url, {headers: COVER_HEADERS, buffer: 2, timeout: 8000})
+                        .then(done, function () { delete coverInflight[url]; });
+                }
+            } catch (e) { delete coverInflight[url]; }
+        }
+    } catch (e) {}
+}
+function coverUrlsOfList(list) {
+    const urls = [];
+    for (let i = 0; i < (list || []).length; i++) {
+        const pic = list[i] && list[i].vod_pic || "";
+        const m = pic.match(/[?&]url=([^&]+)/);
+        if (m) { try { urls.push(decodeURIComponent(m[1])); } catch (e) {} }
+    }
+    return urls;
 }
 let proxyUrlFn = null;
 function coverUrlOf(w) {
@@ -389,26 +450,32 @@ function picOf(w) {
 // 一律 200 + 占位图，图片加载器只会显示空白，不崩。
 const PLACEHOLDER_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 function placeholderImg() {
-    return {mime: "image/png", b64: PLACEHOLDER_B64, bytes: b64Decode(PLACEHOLDER_B64)};
+    return {mime: "image/png", b64: PLACEHOLDER_B64, placeholder: 1};
 }
 function proxyResult(img) {
-    const headers = {"Cache-Control": "public, max-age=86400"};
     // 形状校验：img 不完整（缓存损坏/解密半成品）一律换占位图，
     // 保证状态恒为整数 200、mime 恒为字符串、正文恒非空。
     if (!img || typeof img.mime !== "string" || !img.mime ||
-        typeof img.b64 !== "string" || !img.b64 || !img.bytes || !img.bytes.length)
+        typeof img.b64 !== "string" || !img.b64)
         img = placeholderImg();
+    // 真图长缓存（封面 URL 内容不变），回访直接走图片缓存不进 proxy；
+    // 占位图绝不能缓存，否则一次拉取失败会被图片加载器记成这张图
+    // 长期显示空白。
+    const headers = img.placeholder
+        ? {"Cache-Control": "no-store"}
+        : {"Cache-Control": "public, max-age=604800, immutable"};
     // 旧壳 proxy 同步取数组并 JSON 化，正文只能是 base64 字符串 + 第五位 1；
     // 带 Spider.proxyUrl 的新壳正文给字节数组；其余壳按 FongMi/drpy
     // 已验证的 [code, mime, base64, headers, 1] 形状返回。
     if (isLegacy() || !proxyUrlFn) return [200, img.mime, img.b64, headers, 1];
-    return [200, img.mime, Array.prototype.slice.call(img.bytes), headers];
+    const bytes = img.bytes && img.bytes.length ? img.bytes : b64Decode(img.b64);
+    return [200, img.mime, Array.prototype.slice.call(bytes), headers];
 }
 function placeholderResult() {
     try { return proxyResult(placeholderImg()); }
     catch (e) {
         return [200, "image/png", PLACEHOLDER_B64,
-            {"Cache-Control": "public, max-age=86400"}, 1];
+            {"Cache-Control": "no-store"}, 1];
     }
 }
 function proxyUrlParam(params) {
@@ -445,15 +512,11 @@ function coverProxy(params) {
             return placeholderResult();
         const hit = coverCache[url];
         if (hit) return proxyResult(hit);
-        const headers = {
-            "Referer": "https://aptv8.com/",
-            "Connection": "keep-alive",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0 Safari/537.36"
-        };
+        const headers = COVER_HEADERS;
         if (isLegacy()) {
             // 旧壳 req 同步，buffer:2 返回 base64 正文；proxy 必须同步返回数组。
             try {
-                const res = req(url, {headers: headers, buffer: 2});
+                const res = req(url, {headers: headers, buffer: 2, timeout: 8000});
                 if (res && typeof res === "object" && res.code != null &&
                     Number(res.code) >= 400)
                     throw new Error("HTTP " + res.code);
@@ -471,7 +534,7 @@ function coverProxy(params) {
         // 新壳异步：http 同步抛错、Promise reject、解密失败全走占位图，
         // Promise 恒 resolve 成合法形状，绝不 reject 给壳。
         let pending;
-        try { pending = http(url, {headers: headers, buffer: 2}); }
+        try { pending = http(url, {headers: headers, buffer: 2, timeout: 8000}); }
         catch (e) { return Promise.resolve(placeholderResult()); }
         return Promise.resolve(pending).then(function (content) {
             try {
@@ -628,6 +691,10 @@ async function paged(key, pg, fetchChunk) {
         const items = res.list || [];
         if (to <= start + items.length || !res.has_more || !res.next_cursor) {
             const slice = items.slice(Math.max(0, from - start), to - start);
+            // 本页+下一页封面并行预取入缓存（不阻塞列表返回），
+            // 刷下一页时封面已备好；失败由 proxy 同步拉取兜底。
+            prefetchCovers(coverUrlsOfList(
+                items.slice(Math.max(0, from - start), to - start + PAGE_SIZE)));
             const hasMore = start + items.length > to || !!res.has_more;
             return {
                 list: slice, page: page,
