@@ -4,7 +4,76 @@
 // HMAC-SHA256(密文)；响应同法加密。密钥取自站点自身前端 JS（公开下发）。
 // 播放需游客身份：运行时调 /web/user/register/temp 领 token，不写死任何凭据。
 // 封面是 AES-GCM 加密的 .tvi 文件，TVBox 无法直接显示，故 vod_pic 留空。
-import {dual, http} from "../lib/dual.js";
+// 自包含：dual 适配层内联，不再 import ../lib/dual.js（部分壳解析不了
+// 相对导入会整源加载失败）。唯一导入是引擎提供的 "catvod"：FongMi 等
+// 新壳内置该模块（必须继承其 Spider）；没有内置模块的旧壳会把 "catvod"
+// 解析成空模块，这里回退到内联垫片 + 全局 req/__JS_SPIDER__。
+import * as BUILTIN from "catvod";
+
+class ShimSpider {}
+const shimNet = {
+    async req(url, options) {
+        const opts = Object.assign({async: true}, options || {});
+        if (typeof http === "function") { // 壳提供的全局 http，非本文件 httpReq
+            return await http(url, opts);
+        }
+        if (typeof _http === "function") {
+            return await new Promise(resolve => _http(url, Object.assign({complete: resolve}, opts)));
+        }
+        throw new Error("net.req unavailable");
+    }
+};
+const Spider = (BUILTIN && typeof BUILTIN.Spider === "function") ? BUILTIN.Spider : ShimSpider;
+const net = (BUILTIN && BUILTIN.net && typeof BUILTIN.net.req === "function") ? BUILTIN.net : shimNet;
+const LEGACY = typeof req === "function";
+const DEFAULT_UA = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36";
+
+// Returns response body as string. options: {method, headers, data, timeout}
+async function httpReq(url, options) {
+    const opts = Object.assign({}, options || {});
+    opts.headers = Object.assign({"User-Agent": DEFAULT_UA}, opts.headers || {});
+    if (opts.data != null && opts.body == null) opts.body = opts.data;
+    if (LEGACY) {
+        const res = req(url, opts);
+        return res && res.content != null ? String(res.content) : "";
+    }
+    const res = await net.req(url, opts);
+    if (res && res.error) throw new Error(String(res.error));
+    return res && res.content != null ? String(res.content) : "";
+}
+
+function dual(logic) {
+    if (LEGACY) {
+        globalThis["__JS" + "_SPIDER__"] = {
+            init(ext) { return logic.init ? logic.init(ext) : undefined; },
+            async home(filter) { return JSON.stringify(await logic.homeContent(filter)); },
+            async homeVod() {
+                const data = logic.homeVideoContent ? await logic.homeVideoContent() : {list: []};
+                return JSON.stringify(data);
+            },
+            async category(tid, pg, filter, extend) {
+                return JSON.stringify(await logic.categoryContent(tid, pg, filter, extend));
+            },
+            async detail(id) { return JSON.stringify(await logic.detailContent([id])); },
+            async search(wd, quick, pg) {
+                return JSON.stringify(await logic.searchContent(wd, quick, pg || "1"));
+            },
+            async play(flag, id, flags) {
+                return JSON.stringify(await logic.playerContent(flag, id, flags));
+            }
+        };
+    }
+    class App extends Spider {
+        init(ext) { return logic.init ? logic.init(ext) : undefined; }
+        homeContent(filter) { return logic.homeContent(filter); }
+        homeVideoContent() { return logic.homeVideoContent ? logic.homeVideoContent() : {list: []}; }
+        categoryContent(tid, pg, filter, extend) { return logic.categoryContent(tid, pg, filter, extend); }
+        detailContent(ids) { return logic.detailContent(ids); }
+        searchContent(wd, quick, pg) { return logic.searchContent(wd, quick, pg); }
+        playerContent(flag, id, vipFlags) { return logic.playerContent(flag, id, vipFlags); }
+    }
+    return App;
+}
 
 /* ---------------- 纯 JS 加密（壳内无 CryptoJS 保证） ---------------- */
 function hexBytes(h) {
@@ -244,7 +313,7 @@ async function apiPost(path, data, token) {
     let lastErr = null;
     for (let attempt = 0; attempt < HOSTS.length + 1; attempt++) {
         try {
-            const text = await http(HOSTS[hostIdx] + "/api" + path, {
+            const text = await httpReq(HOSTS[hostIdx] + "/api" + path, {
                 method: "POST", headers, data: enc, timeout: TIMEOUT
             });
             const json = JSON.parse(utf8Decode(aesCbcDecrypt(b64Decode(text.trim()))));
