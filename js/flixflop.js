@@ -1,8 +1,8 @@
 // 飞流视频 flixflop.com TVBox JS 源 v1
 // Next.js 站, API: /api/v1/explore/{cat}?area&genre&year&language&sort&page (12条/页, 聚合4页)
 // 搜索: /api/v1/explore/search?query= ; 详情 SSR 内嵌 sources 多线直链 m3u8
-// 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player直链
-import {dual, httpFull} from "../lib/dual.js";
+// 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player直链; www/裸域自动测速选最快,线路原序原名
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 const HOSTS=["https://www.flixflop.com","https://flixflop.com"];
 const UA="Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 let goodHost=HOSTS[0],lastAttempts="",lastPlayErr="";
@@ -32,14 +32,28 @@ async function fetchUrl(url,budgetMs){
  return r.content;
 }
 async function fetchPath(path,budgetMs){
- const deadline=Date.now()+(budgetMs||8000);
+ const budget=budgetMs||8000,deadline=Date.now()+budget;
  const hosts=[goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
- let lastErr=null;
- for(let i=0;i<hosts.length;i++){
-  const remain=deadline-Date.now();if(remain<700)break;
-  try{const html=await fetchUrl(hosts[i]+path,Math.max(700,remain));goodHost=hosts[i];return{html:html,host:hosts[i]};}
-  catch(e){lastErr=e;}
+ function attempt(h,ms){return fetchUrl(h+path,ms).then(function(html){return{html:html,host:h};});}
+ // 备用域名自动测速选最快: 新壳并行竞速硬截止记住胜出,竞速全败串行兜底其余; 旧壳同步串行短超时
+ if(!isLegacy()){
+  const raceHosts=hosts.slice(0,3);
+  const attempts=raceHosts.map(function(h){return attempt(h,budget);});
+  const winner=await new Promise(function(resolve){
+   let settled=0,lastErr=null,done=false;
+   const timer=setTimeout(function(){if(!done){done=true;resolve({err:lastErr||new Error("竞速超时")});}},budget);
+   attempts.forEach(function(p){p.then(function(r){if(!done){done=true;clearTimeout(timer);resolve(r);}},
+    function(e){lastErr=e;settled++;if(settled>=attempts.length&&!done){done=true;clearTimeout(timer);resolve({err:lastErr});}});});
+  });
+  if(winner&&winner.html){goodHost=winner.host;return winner;}
+  let lastErr=winner&&winner.err;
+  for(let i=3;i<hosts.length;i++){const remain=deadline-Date.now();if(remain<700)break;
+   try{const r=await attempt(hosts[i],Math.max(700,remain));goodHost=r.host;return r;}catch(e){lastErr=e;}}
+  throw lastErr||new Error("请求失败");
  }
+ let lastErr=null;
+ for(let i=0;i<hosts.length;i++){const remain=deadline-Date.now();if(remain<700)break;
+  try{const r=await attempt(hosts[i],Math.max(700,i===0?remain:Math.min(remain,3500)));goodHost=r.host;return r;}catch(e){lastErr=e;}}
  throw lastErr||new Error("请求失败");
 }
 function toItem(v){
@@ -86,16 +100,16 @@ const logic={
    const picM=/"cover_image":"((?:[^"\\]|\\.)*)"/.exec(html);
    const descM=/"description":"((?:[^"\\]|\\.)*)"/.exec(html);
    const unesc=function(s){try{return JSON.parse('"'+s+'"');}catch(e){return decode(s);}};
-   const froms=[],urls=[],seenLine={};
+   const froms=[],urls=[],seenLine={},seenName={};
    const re=/"name":"((?:[^"\\]|\\.)*)","url":"((?:[^"\\]|\\.)*)"/g;let m;
    while((m=re.exec(html))){
     const line=unesc(m[1]),raw=unesc(m[2]);
-    if(!raw||raw.indexOf("$http")<0||seenLine[line])continue;
-    seenLine[line]=1;
+    if(!raw||raw.indexOf("$http")<0||seenLine[line+"\n"+raw])continue; // 仅去SSR精确重复,同名不同线保留原序
+    seenLine[line+"\n"+raw]=1;
     const eps=raw.split("#").filter(function(e){return e.indexOf("$http")>0;}).map(function(e){
      const i=e.indexOf("$");return e.slice(0,i).replace(/[$#]/g," ")+"$"+e.slice(i+1);
     });
-    if(eps.length){froms.push(line);urls.push(eps.join("#"));}
+    if(eps.length){let n=line;if(seenName[n])n+="·备";seenName[n]=1;froms.push(n);urls.push(eps.join("#"));}
    }
    if(!froms.length)throw new Error("详情无播放选集");
    let content=descM?unesc(descM[1]).slice(0,500):"";
