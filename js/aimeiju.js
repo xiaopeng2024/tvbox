@@ -9,7 +9,7 @@ const CLASSES=TREE.classes,FILTERS=TREE.filters;
 
 import {dual, httpFull, isLegacy} from "../lib/dual.js";
 const UA="Mozilla/5.0 (Linux; Android 14; REDMI K90) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
-let goodHost=HOSTS[0],lastAttempts="",lastPlayErr="",lastPlayDiag="";
+let goodHost=HOSTS[0],lastAttempts="",lastPlayErr="",lastPlayDiag="";const sidsByVid={};
 const cache={};
 function decode(s){return String(s||"").replace(/&#(\d+);/g,function(m,n){return String.fromCharCode(+n);}).replace(/&quot;/g,'"').replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&nbsp;/g," ").trim();}
 function strip(s){return decode(String(s||"").replace(/<[^>]+>/g," ").replace(/\s+/g," "));}
@@ -123,7 +123,12 @@ function parseDetail(html,vid){
   return [];
  }
  const tabs=tabNames();
- const lines=order.map(function(sid,i){return{name:tabs[i]||("线路"+sid),eps:groups[sid]};});
+ // 网站原布局: data-source-sid/name 顺序即线路顺序(抓包实证)
+ const srcOrder=[],srcName={};const sre=/data-source-sid=["'](\d+)["'][^>]*data-source-name=["']([^"']+)["']/g;let sm2;
+ while((sm2=sre.exec(html))){if(groups[sm2[1]]&&srcOrder.indexOf(sm2[1])<0){srcOrder.push(sm2[1]);srcName[sm2[1]]=decode(sm2[2]).replace(/[$#]/g," ");}}
+ const finalOrder=srcOrder.length?srcOrder.concat(order.filter(function(x){return srcOrder.indexOf(x)<0;})):order;
+ sidsByVid[vid]=finalOrder.slice();
+ const lines=finalOrder.map(function(sid,i){return{name:srcName[sid]||tabs[order.indexOf(sid)]||("线路"+sid),eps:groups[sid]};});
  const seenN={};lines.forEach(function(l){if(seenN[l.name])l.name+="·备";seenN[l.name]=1;});
  return{vod_id:vid,vod_name:nameM?decode(nameM[1]):("爱美剧 "+vid),vod_pic:picM?decode(picM[1]):"",
   vod_remarks:"",vod_content:(lastPlayErr?"[上次播放失败 "+lastPlayErr+(lastPlayDiag?" | "+lastPlayDiag:"")+"] ":"")+(descM?decode(descM[1]):""),
@@ -181,7 +186,11 @@ function findStream(text){
  return "";
 }
 function extractPlayer(html){
- // 实体解码后多变量名/单双引号/无引号容错
+ // 抓包实证: <script id="amj-player-data" type="application/json">{...encrypt:4,url:token}
+ const jm=/id=["']amj-player-data["'][^>]*>([\s\S]*?)<\/script>/.exec(String(html||""));
+ if(jm){try{const d=JSON.parse(jm[1]);
+  if(d&&d.url)return{url:String(d.url),from:d.from||"",encrypt:Number(d.encrypt)||0,via:"amj-data"};
+ }catch(e){}}
  const h=decode(html);
  const vars=["player_aaaa","player_data","MacPlayer","playerdata","play_data","vod_player","player"];
  for(let v=0;v<vars.length;v++){
@@ -195,7 +204,7 @@ function extractPlayer(html){
    if(enc===1)url=safeUnescape(url);else if(enc===2)url=safeUnescape(b64decode(url));
    else if(!/^https?:\/\//i.test(url)&&/^[A-Za-z0-9+/=_-]{40,}$/.test(url)){
     const d=safeUnescape(b64decode(url));if(/^https?:\/\//i.test(d))url=d;}
-   return{url:normUrl(url),from:fm?fm[1]:"",via:vars[v]};
+   return{url:normUrl(url),from:fm?fm[1]:"",encrypt:enc,via:vars[v]};
   }
  }
  // iframe / video / source / data-* 属性
@@ -262,6 +271,22 @@ async function resolvePlay(vid,sid,nid,deadline){
  const referer=goodHost+playPath;
  let ex=extractPlayer(html);
  let url=ex.url,from=ex.from;
+ // encrypt=4: url 是 token, POST /amj-play.php token= 换直链(抓包实证,响应{url,type})
+ if(ex.encrypt===4||(url&&!/^https?:\/\//i.test(url)&&url.length>=40)){
+  const iframeM=/<iframe[^>]+src=["']([^"']*artplayer[^"']*)["']/i.exec(html);
+  const iframePath=iframeM?iframeM[1]:"/static/player/artplayer.html";
+  const hosts=[goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
+  for(let hi=0;hi<hosts.length&&Date.now()<deadline-700;hi++){
+   try{
+    const txt=await fetchUrl(hosts[hi]+"/amj-play.php",Math.min(3500,Math.max(800,deadline-Date.now()-500)),
+     {method:"post",body:"token="+encodeURIComponent(url),
+      headers:{"Content-Type":"application/x-www-form-urlencoded","Origin":hosts[hi],
+       "Referer":hosts[hi]+(iframePath.charAt(0)==="/" ? iframePath : "/"+iframePath)}});
+    const j=JSON.parse(txt);
+    if(j&&j.url){url=normUrl(j.url);goodHost=hosts[hi];break;}
+   }catch(e){}
+  }
+ }
  if(!/^https?:\/\//i.test(url)){
   const api=await apiPlayUrl(vid,sid,nid,deadline);
   if(api){url=api.url;from=api.from||from;}
@@ -283,7 +308,7 @@ async function resolvePlay(vid,sid,nid,deadline){
    }
   }catch(e){}
  }
- if(/\.m3u8|\.mp4/i.test(url)){
+ if(/\.m3u8|\.mp4|mime_type=video_mp4|toutiaovod\.com/i.test(url)){
   const pr=await probeStream(url,referer,Math.min(2500,Math.max(600,deadline-Date.now()-400)));
   return{url:pr.url,parse:0,score:pr.score,referer:referer};
  }
@@ -341,14 +366,14 @@ const logic={
    const p=String(id||"").split("|");
    if(p.length!==3)throw new Error("选集id非法: "+id);
    // 当前线探活不合格自动试其它 sid 线路, 选视频轨确认的直链
-   const sids=[p[1]];for(let i=1;i<=15;i++){if(String(i)!==String(p[1]))sids.push(String(i));}
+   const known=sidsByVid[p[0]]||[];const sids=[p[1]].concat(known.filter(function(x){return String(x)!==String(p[1]);}));if(!known.length)for(let i=1;i<=27;i++){if(String(i)!==String(p[1]))sids.push(String(i));}
    let best=null,lastErr=null;
    for(let i=0;i<sids.length&&Date.now()<deadline-700;i++){
     try{
      const r=await resolvePlay(p[0],sids[i],p[2],deadline);
      const cand={parse:r.parse,jx:0,url:r.url,header:{"User-Agent":UA,"Referer":r.referer||goodHost+"/"},score:r.score};
      if(!best||cand.score>best.score)best=cand;
-     if(r.parse===0&&r.score>=5)break;
+     if(r.parse===0&&r.score>=4)break;
      if(i>=2&&best&&best.parse===0)break;
      if(i>=3&&best&&best.parse===1)break;
     }catch(e){lastErr=e;if(i===0&&Date.now()>deadline-2500)break;}
