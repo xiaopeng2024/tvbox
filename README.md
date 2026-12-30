@@ -16,7 +16,7 @@ https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
 
 ## 直播（2026-12-30 新增）
 
-主直播自托管 `live.txt`（2026-12-30 合并版：原有源 + 饭太硬五条直播源 Supprise/Kimentanm/虎牙一起看/斗鱼一起看/YY轮播，解析 3070 条、去重后 2878 条逐条实测 m3u8 200 #EXTM3U，1036 条可播，删全部播不了的，保留 460 频道/707 线路（2026-12-30 按要求删虎牙一起看组 37 频道/37 线路）、每频道最多 4 线 https/快线优先；分组央视52/卫视79/港澳台2/少儿4/地方76/戏曲音乐2/4K3/斗鱼一起看242，YY轮播/春晚/影音/体育候选未通过实测已删；央视组无 ntv/iptvorg/vbsky 后缀频道）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
+主直播自托管 `live.txt`（2026-12-30 合并版 460 频道/707 线路基础上，同日再从 GitHub 最新直播仓库补没有的频道：kimwang1978/collect-txt、hujingguang/ChinaIPTV、fanmingming/live、vbskycn/iptv、QingYan1012/streamtv-sources、iptv-org/iptv 均 2026-12-30 更新，junhong044/tvbox-ysc-config 与 Titancar98/hk-iptv 2026-12-29 更新；候选 28076 条按频道名归一化与现有去重、筛 1334 个新频道名逐条验活（playlist #EXTM3U + 分片 200/206，失败重试一次），583 个频道有活线，剔除重名变体/点播轮播/购物/成人/虎牙后新增 200 频道/273 线路、每频道最多 3 线。现共 660 频道/980 线路，分组央视55/卫视86/港澳台58/少儿19/体育19/电影12/纪录5/地方131/戏曲音乐3/4K3/国际27/斗鱼一起看242；新增港澳台56/地方55/国际27/体育19/少儿15/电影12/卫视7/纪录5/央视3/戏曲音乐1。央视组无 ntv/iptvorg/vbsky 后缀频道，虎牙一起看未加回。验活为助手出口结果，国内真机可达性待验）。config 键序 sites 在前、lives 在后，lives 按饭太硬格式（type:0 + playerType:2，无 epg/logo）：直播（gh-proxy 拉自托管 live.txt，timeout:10 + ua okHttp/Mod-1.5.0.0）+ 直播备用（jsDelivr @main live.txt）。
 
 看片狂人 v4（2026-12-30 分页扩容）：vodshow 真分页被 CF 拦（出口与真机均只出 1-2 页），且旧版 vodshow 返回不足 30 条时 pagecount 设为当前页致壳停翻；改合并 vodtype 聚合页文章卡 + vodtype/page/2/ 另一套 fed-list 卡（电影 146 条/8 页、连续剧 144/8、综艺动漫 68/4、短剧 80/4，每页 20 条各页首条不同，列表缓存 3 分钟），vodshow 若能过仍优先真分页且 pagecount 恒 999。
 
