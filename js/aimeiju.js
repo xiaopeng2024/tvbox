@@ -90,7 +90,8 @@ function sectionChunk(html,sec){
  for(let i=1;i<parts.length;i++){if(parts[i].indexOf(sec+'"')===0)return parts[i];}
  return "";
 }
-function b64decode(s){const chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let out="",buf=0,bits=0;
+function safeUnescape(s){try{return decodeURIComponent(s);}catch(e){try{return unescape(s);}catch(e2){return s;}}}
+function b64decode(s){s=String(s).replace(/-/g,"+").replace(/_/g,"/");const chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";let out="",buf=0,bits=0;
  for(let i=0;i<s.length;i++){const v=chars.indexOf(s[i]);if(v<0)continue;buf=(buf<<6)|v;bits+=6;
   if(bits>=8){bits-=8;out+=String.fromCharCode((buf>>bits)&255);}}return out;}
 function parseDetail(html,vid){
@@ -116,19 +117,84 @@ function parseDetail(html,vid){
   vod_play_from:lines.map(function(l){return l.name;}).join("$$$"),
   vod_play_url:lines.map(function(l){return l.eps.join("#");}).join("$$$")};
 }
+async function probeStream(url,referer,ms){
+ try{
+  const r=await httpFull(url,{headers:{"User-Agent":UA,"Referer":referer||goodHost+"/","Accept-Encoding":"identity"},timeout:ms||2500});
+  const c=String(r.content||"");
+  if(r.code>=400)return{url:url,score:1};
+  if(c.indexOf("#EXTM3U")<0){
+   const m3=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(c);
+   if(m3&&m3[0]!==url)return probeStream(m3[0].replace(/\\u0026/g,"&").replace(/\\\//g,"/"),referer,ms);
+   return{url:url,score:/\.mp4(\?|$)/i.test(url)?4:2};
+  }
+  if(c.indexOf("#EXT-X-STREAM-INF")<0)return{url:url,score:5};
+  const lines=c.split(/\r?\n/),vars=[];
+  for(let i=0;i<lines.length;i++){
+   if(lines[i].indexOf("#EXT-X-STREAM-INF")===0){
+    let u="";for(let k=i+1;k<lines.length;k++){if(lines[k]&&lines[k].charAt(0)!=="#"){u=lines[k].trim();break;}}
+    if(!u)continue;
+    const inf=lines[i],res=/RESOLUTION=(\d+)x(\d+)/.exec(inf),cod=(/CODECS="([^"]+)"/.exec(inf)||[])[1]||"";
+    const h=res?Number(res[2]):0,isAudio=!res&&!/avc1|hev1|hvc1|vp09|av01/i.test(cod);
+    let score=isAudio?0:10;
+    if(/avc1/i.test(cod))score+=20;else if(/hev1|hvc1/i.test(cod))score+=4;else if(res)score+=12;
+    if(h>=720&&h<=1080)score+=6;else if(h>0)score+=3;
+    if(/mp4a/i.test(cod))score+=2;
+    let abs=u;
+    if(!/^https?:\/\//i.test(abs)){const m=/^(https?:\/\/[^\/]+)(\/[^?#]*)?/.exec(url);
+     abs=u.indexOf("//")===0?"https:"+u:(u.charAt(0)==="/"?m[1]+u:m[1]+(m[2]||"/").replace(/[^\/]*$/,"")+u);}
+    vars.push({url:abs,score:score,cod:cod,audio:isAudio});
+   }
+  }
+  if(!vars.length)return{url:url,score:3};
+  vars.sort(function(a,b){return b.score-a.score;});
+  const best=vars[0];
+  if(best.audio)return{url:url,score:1};
+  if(c.indexOf('#EXT-X-MEDIA:TYPE=AUDIO')>=0&&!/mp4a/i.test(best.cod))return{url:url,score:best.score};
+  return{url:best.url,score:best.score};
+ }catch(e){return{url:url,score:1};}
+}
 async function resolvePlay(vid,sid,nid,deadline){
- const html=await fetchPath("/vodplay/"+vid+"-"+sid+"-"+nid+".html",Math.min(7000,Math.max(1000,deadline-Date.now())),false);
- const idx=html.indexOf("var player_aaaa=");
- if(idx>=0){
-  const s=html.slice(idx+16);let depth=0,end=-1;
-  for(let i=0;i<s.length;i++){if(s[i]==="{")depth++;else if(s[i]==="}"){depth--;if(depth===0){end=i;break;}}}
-  if(end>0){const j=JSON.parse(s.slice(0,end+1));let url=String(j.url||"");
-   if(j.encrypt===1)url=unescape(url);else if(j.encrypt===2)url=unescape(b64decode(url));
-   if(/^https?:\/\//i.test(url))return{url:url,parse:/\.m3u8|\.mp4/i.test(url)?0:1};}
+ const playPath="/vodplay/"+vid+"-"+sid+"-"+nid+".html";
+ const html=await fetchPath(playPath,Math.min(6000,Math.max(1000,deadline-Date.now())),false);
+ const referer=goodHost+playPath;
+ let url="",from="";
+ const pm=/player_aaaa\s*=\s*/.exec(html);
+ if(pm){
+  const s=html.slice(pm.index+pm[0].length);
+  const um=/"url"\s*:\s*"([^"]*)"/.exec(s),fm=/"from"\s*:\s*"([^"]*)"/.exec(s),em=/"encrypt"\s*:\s*"?(\d+)"?/.exec(s);
+  if(um){url=um[1].replace(/\\\//g,"/");from=fm?fm[1]:"";
+   const enc=em?Number(em[1]):0;
+   if(enc===1)url=safeUnescape(url);else if(enc===2)url=safeUnescape(b64decode(url));}
  }
- const m3=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(html);
- if(m3)return{url:m3[0],parse:0};
- throw new Error("播放页无直链");
+ if(!/^https?:\/\//i.test(url)){
+  const m3=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(html);
+  if(m3)url=m3[0].replace(/\\\//g,"/");
+ }
+ if(!/^https?:\/\//i.test(url))throw new Error("播放页无直链 from="+from);
+ // 非直链(解析/嵌入页): 跟随一层挖 m3u8, 挖不到才嗅探
+ if(!/\.m3u8|\.mp4/i.test(url)){
+  try{
+   const inner=await fetchUrl(url,Math.min(3500,Math.max(800,deadline-Date.now()-500)),
+    {headers:{"Referer":referer}});
+   const m3=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(inner);
+   if(m3)url=m3[0].replace(/\\u0026/g,"&").replace(/\\\//g,"/");
+   else{
+    const ifr=/<iframe[^>]+src=["']([^"']+)["']/i.exec(inner);
+    if(ifr){let iu=ifr[1].replace(/&amp;/g,"&");
+     if(iu.indexOf("//")===0)iu="https:"+iu;
+     else if(iu.charAt(0)==="/")iu=goodHost+iu;
+     const inner2=await fetchUrl(iu,Math.min(3000,Math.max(800,deadline-Date.now()-500)),{headers:{"Referer":url}});
+     const m32=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(inner2);
+     if(m32)url=m32[0].replace(/\\u0026/g,"&").replace(/\\\//g,"/");
+    }
+   }
+  }catch(e){}
+ }
+ if(/\.m3u8|\.mp4/i.test(url)||url.indexOf("m3u8")>=0){
+  const pr=await probeStream(url,referer,Math.min(2500,Math.max(600,deadline-Date.now()-400)));
+  return{url:pr.url,parse:0,score:pr.score,referer:referer};
+ }
+ return{url:url,parse:1,score:0,referer:referer};
 }
 const logic={
  async homeContent(){return{class:CLASSES,filters:FILTERS};},
@@ -174,12 +240,24 @@ const logic={
   }catch(e){return isQuick?emptyPage(page):diagPage(page,"搜索",e);}
  },
  async playerContent(flag,id){
+  const deadline=Date.now()+9500;
   try{
    const p=String(id||"").split("|");
    if(p.length!==3)throw new Error("选集id非法: "+id);
-   const r=await resolvePlay(p[0],p[1],p[2],Date.now()+9500);
-   lastPlayErr="";
-   return{parse:r.parse,jx:0,url:r.url,header:{"User-Agent":UA,"Referer":goodHost+"/"}};
+   // 当前线探活不合格自动试其它 sid 线路, 选视频轨确认的直链
+   const sids=[p[1]];for(let i=1;i<=8;i++){if(String(i)!==String(p[1]))sids.push(String(i));}
+   let best=null,lastErr=null;
+   for(let i=0;i<sids.length&&Date.now()<deadline-700;i++){
+    try{
+     const r=await resolvePlay(p[0],sids[i],p[2],deadline);
+     const cand={parse:r.parse,jx:0,url:r.url,header:{"User-Agent":UA,"Referer":r.referer||goodHost+"/"},score:r.score};
+     if(!best||cand.score>best.score)best=cand;
+     if(r.parse===0&&r.score>=5)break;
+     if(i>=2&&best&&best.parse===0)break;
+    }catch(e){lastErr=e;if(i===0&&Date.now()>deadline-2500)break;}
+   }
+   if(best){lastPlayErr="";delete best.score;return best;}
+   throw lastErr||new Error("无可用线路");
   }catch(e){lastPlayErr=errText(e);
    return{parse:0,jx:0,url:"",msg:"爱美剧播放失败(10s内): "+lastPlayErr+"，请切备用线路/换源"};}
  },
