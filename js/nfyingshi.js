@@ -9,6 +9,7 @@ const HOSTS = ["https://www.nfyingshi.com", "https://nfyingshi.com", "https://nf
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const DOC_HEADERS = {
     "User-Agent": UA,
+    "Accept-Encoding": "identity",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
 };
@@ -96,23 +97,60 @@ function absUrl(u, host) {
     return host + "/" + u;
 }
 
-/* ---------------- 页面拉取（双域名容错） ---------------- */
-async function fetchPage(path, timeoutMs, headers) {
-    const hosts = [goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
+/* ---------------- 页面拉取（多域名自动测速, 总预算封顶） ---------------- */
+// 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+async function raceHosts(hosts, budgetMs, attempt) {
+    const deadline = Date.now() + budgetMs;
+    if (!isLegacy() && hosts.length > 1) {
+        const race = hosts.slice(0, 3);
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () {
+                if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); }
+            }, budgetMs);
+            race.forEach(function (h) {
+                attempt(h, budgetMs).then(
+                    function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) {
+                        lastErr = e; settled++;
+                        if (settled >= race.length && !done) {
+                            done = true; clearTimeout(timer); resolve({err: lastErr});
+                        }
+                    });
+            });
+        });
+        if (winner && !winner.err) return winner;
+        let lastErr = winner && winner.err;
+        for (let i = 3; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 700) break;
+            try { return await attempt(hosts[i], remain); } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error("请求失败");
+    }
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
-        try {
-            const r = await httpFull(hosts[i] + path, {
-                headers: Object.assign({}, DOC_HEADERS, headers || {}),
-                timeout: timeoutMs || 8000
-            });
-            if (r.code >= 400) throw new Error("HTTP " + r.code);
-            if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
-            goodHost = hosts[i];
-            return {html: r.content, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
+        const perHost = i === hosts.length - 1 ? remain : Math.min(remain, 3500);
+        try { return await attempt(hosts[i], Math.max(700, perHost)); }
+        catch (e) { lastErr = e; }
     }
     throw lastErr || new Error("请求失败");
+}
+async function fetchPage(path, timeoutMs, headers) {
+    const hosts = [goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
+    const out = await raceHosts(hosts, timeoutMs || 8000, async function (host, ms) {
+        const r = await httpFull(host + path, {
+            headers: Object.assign({}, DOC_HEADERS, headers || {}),
+            timeout: ms
+        });
+        if (r.code >= 400) throw new Error("HTTP " + r.code);
+        if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
+        return {html: r.content, host: host};
+    });
+    goodHost = out.host;
+    return out;
 }
 
 /* ---------------- 列表解析 ---------------- */
@@ -925,7 +963,7 @@ function parseDetail(html, slug, host) {
         if (parts.length) lines.push({name: lineNames[i] || ("线路" + li), url: parts.join("#")});
     });
     if (!lines.length) throw new Error("详情无选集 slug=" + slug + " len=" + html.length);
-    // 线路名去重 + 备用线（同首线,播放失败切备用重试）
+    // 线路名去重;不另造备用线,播放失败重试在 playerContent 内部(resolvePlayUrl 两次尝试)
     const nameSeen = {};
     lines.forEach(function (l) {
         if (nameSeen[l.name]) l.name = l.name + "(" + (++nameSeen[l.name]) + ")";
@@ -940,8 +978,8 @@ function parseDetail(html, slug, host) {
         vod_actor: metaField(html, "主演").replace(/\s*\/\s*/g, ","),
         vod_content: descM ? decode(descM[1].replace(/<[^>]+>/g, "")) : "",
         vod_remarks: updM ? decode(updM[1]) : "",
-        vod_play_from: lines.map(l => l.name).join("$$$") + "$$$备用",
-        vod_play_url: lines.map(l => l.url).join("$$$") + "$$$" + lines[0].url
+        vod_play_from: lines.map(l => l.name).join("$$$"),
+        vod_play_url: lines.map(l => l.url).join("$$$")
     };
 }
 
