@@ -4,8 +4,8 @@
 // 频道页板块+{电影/剧集/动漫/综艺纪录/短剧}库: /show/{id}-{类型}-{地区}-{语言}-{年份}-{排序}-{页}.html 子分类全量照站
 // 今日更新 /label/new.html + /new/{页}.html; 推荐专题 /topic/home.html 9分组186专题; 排行榜 总/周/日 x 5分组
 // 专题详情=本专题包含的影片作选集; 播放页内嵌 src 直链 m3u8(4K线网页为空降末位); 封面走 vres.crw279.com
-import {dual, httpFull} from "../lib/dual.js";
-const HOSTS=["https://www.dushe02.com","https://dushe02.com"];
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
+const HOSTS=["https://www.dushe02.com","https://www.dushe03.com","https://www.dushe04.com","https://dushe02.com","https://dushe03.com","https://dushe04.com"];
 const IMG="https://vres.crw279.com";
 const UA="Mozilla/5.0 (Linux; Android 14; REDMI K90) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 let goodHost=HOSTS[0],lastAttempts="",lastPlayErr="",searchToken="";
@@ -33,12 +33,37 @@ async function fetchUrl(url,budgetMs){
 }
 async function fetchPath(path,budgetMs,useCache){
  if(useCache&&cache[path]&&Date.now()-cache[path].t<180000)return cache[path].html;
- const deadline=Date.now()+(budgetMs||9000);
+ const budget=budgetMs||9000,deadline=Date.now()+budget;
  const hosts=[goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
+ // 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+ if(!isLegacy()){
+  const raceHosts=hosts.slice(0,3);
+  const attempts=raceHosts.map(function(h){
+   return fetchUrl(h+path,budget).then(function(html){return{host:h,html:html};});
+  });
+  const winner=await new Promise(function(resolve){
+   let settled=0,lastErr=null,done=false;
+   const timer=setTimeout(function(){if(!done){done=true;resolve({err:lastErr||new Error("竞速超时")});}},budget);
+   attempts.forEach(function(p){
+    p.then(function(r){if(!done){done=true;clearTimeout(timer);resolve(r);}},
+     function(e){lastErr=e;settled++;if(settled>=attempts.length&&!done){done=true;clearTimeout(timer);resolve({err:lastErr});}});
+   });
+  });
+  if(winner&&winner.html){goodHost=winner.host;if(useCache)cache[path]={t:Date.now(),html:winner.html};return winner.html;}
+  // 竞速全败再串行兜底其余域名
+  let lastErr=winner&&winner.err;
+  for(let i=3;i<hosts.length;i++){
+   const remain=deadline-Date.now();if(remain<700)break;
+   try{const html=await fetchUrl(hosts[i]+path,Math.max(700,remain));goodHost=hosts[i];if(useCache)cache[path]={t:Date.now(),html:html};return html;}
+   catch(e){lastErr=e;}
+  }
+  throw lastErr||new Error("请求失败");
+ }
  let lastErr=null;
  for(let i=0;i<hosts.length;i++){
   const remain=deadline-Date.now();if(remain<700)break;
-  try{const html=await fetchUrl(hosts[i]+path,Math.max(700,remain));goodHost=hosts[i];if(useCache)cache[path]={t:Date.now(),html:html};return html;}
+  const perHost=i===0?remain:Math.min(remain,3500);
+  try{const html=await fetchUrl(hosts[i]+path,Math.max(700,perHost));goodHost=hosts[i];if(useCache)cache[path]={t:Date.now(),html:html};return html;}
   catch(e){lastErr=e;}
  }
  throw lastErr||new Error("请求失败");

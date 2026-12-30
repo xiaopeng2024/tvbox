@@ -1,6 +1,16 @@
 {
   "sites": [
     {
+      "key": "renren",
+      "name": "人人视频",
+      "type": 3,
+      "api": "./js/renren.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
       "key": "dushe",
       "name": "毒舌电影",
       "type": 3,
