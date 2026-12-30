@@ -4,14 +4,15 @@
 //   xiguam3u8(超清2, na:票) GET /noad/parse.php?t= 换 m3u8 (票绑IP, 同机直连无碍)
 //   kkytest/kky3(番茄/番茄三) GET /noad/kky_play.php?vid= + X-Kky-Token(player_aaaa.kky)
 //   jsm3u8(超清1) 直链 m3u8; yzxm3u8 -> /noad/yzx_play.php?t=
-// 线路顺序: 超清2 置顶(分片为标准TS实测可播), 其余按站点顺序作备用
+// 线路按网站 tab 原顺序+原名展示,不重排(换票/重试只在 playerContent 内部)
 // 规矩: 静态零请求home / pagecount=999 / 失败诊断项 / search≤5s quick回空 / player≤10s
-import {dual, httpFull} from "../lib/dual.js";
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = ["https://fanqe.cc", "https://www.fanqe.cc"];
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 const DOC_HEADERS = {
     "User-Agent": UA,
+    "Accept-Encoding": "identity",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
 };
@@ -126,26 +127,60 @@ function pageResult(list, pg, fullSize) {
     };
 }
 
-/* ---------------- 页面拉取（双域名容错, 总预算封顶） ---------------- */
-async function fetchPage(path, budgetMs, headers) {
-    const deadline = Date.now() + (budgetMs || 8000);
-    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+/* ---------------- 页面拉取（双域名自动测速, 总预算封顶） ---------------- */
+// 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+async function raceHosts(hosts, budgetMs, attempt) {
+    const deadline = Date.now() + budgetMs;
+    if (!isLegacy() && hosts.length > 1) {
+        const race = hosts.slice(0, 3);
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () {
+                if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); }
+            }, budgetMs);
+            race.forEach(function (h) {
+                attempt(h, budgetMs).then(
+                    function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) {
+                        lastErr = e; settled++;
+                        if (settled >= race.length && !done) {
+                            done = true; clearTimeout(timer); resolve({err: lastErr});
+                        }
+                    });
+            });
+        });
+        if (winner && !winner.err) return winner;
+        let lastErr = winner && winner.err;
+        for (let i = 3; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 700) break;
+            try { return await attempt(hosts[i], remain); } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error("请求失败");
+    }
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
-        if (remain < 800) break;
-        try {
-            const r = await httpFull(hosts[i] + path, {
-                headers: Object.assign({}, DOC_HEADERS, headers || {}),
-                timeout: Math.max(800, remain)
-            });
-            if (r.code >= 400) throw new Error("HTTP " + r.code);
-            if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
-            goodHost = hosts[i];
-            return {html: r.content, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+        if (remain < 700) break;
+        const perHost = i === hosts.length - 1 ? remain : Math.min(remain, 3500);
+        try { return await attempt(hosts[i], Math.max(700, perHost)); }
+        catch (e) { lastErr = e; }
     }
     throw lastErr || new Error("请求失败");
+}
+async function fetchPage(path, budgetMs, headers) {
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const out = await raceHosts(hosts, budgetMs || 8000, async function (host, ms) {
+        const r = await httpFull(host + path, {
+            headers: Object.assign({}, DOC_HEADERS, headers || {}),
+            timeout: ms
+        });
+        if (r.code >= 400) throw new Error("HTTP " + r.code);
+        if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
+        return {html: r.content, host: host};
+    });
+    goodHost = out.host;
+    return out;
 }
 async function fetchJSON(host, path, budgetMs, headers) {
     const r = await httpFull(host + path, {
@@ -239,10 +274,7 @@ function parseDetail(html, vid, host) {
         lines.push({from: tab.from, name: tab.name, eps: eps});
     }
     if (!lines.length) throw new Error("详情无选集 vid=" + vid);
-    // 超清2(xiguam3u8)分片为标准TS置顶, 其余保持站点顺序作备用
-    lines.sort(function (a, b) {
-        return (a.from === "xiguam3u8" ? 0 : 1) - (b.from === "xiguam3u8" ? 0 : 1);
-    });
+    // 线路保持网站 tab 原顺序,不置顶任何线路
     const seenName = {};
     lines.forEach(function (l) {
         if (seenName[l.name]) l.name = l.name + "·" + l.from;
