@@ -3,7 +3,7 @@
 // 首页板块11个(抖音推荐/近期热门电影/专题列表/近期热门剧集/最近更新/日韩/欧美/港台/国产/动漫/综艺)
 // 频道页板块+{电影/剧集/动漫/综艺纪录/短剧}库: /show/{id}-{类型}-{地区}-{语言}-{年份}-{排序}-{页}.html 子分类全量照站
 // 今日更新 /label/new.html + /new/{页}.html; 推荐专题 /topic/home.html 9分组186专题; 排行榜 总/周/日 x 5分组
-// 专题详情=本专题包含的影片作选集; 播放页内嵌 src 直链 m3u8(4K线网页为空降末位); 封面走 vres.crw279.com
+// 专题详情=本专题包含的影片作选集; 播放页内嵌 src 直链 m3u8,线路按网站原序原名展示; 封面走 vres.crw279.com
 import {dual, httpFull, isLegacy} from "../lib/dual.js";
 const HOSTS=["https://www.dushe02.com","https://www.dushe03.com","https://www.dushe04.com","https://dushe02.com","https://dushe03.com","https://dushe04.com"];
 const IMG="https://vres.crw279.com";
@@ -225,8 +225,7 @@ const logic={
     if(eps.length)lists.push(eps);
    }
    if(!lists.length)throw new Error("详情无选集");
-   let lines=lists.map(function(eps,i){return{name:labels[i]||("线路"+(i+1)),eps:eps};});
-   lines.sort(function(a,b){return(/4K/i.test(a.name)?1:0)-(/4K/i.test(b.name)?1:0);});
+   const lines=lists.map(function(eps,i){return{name:labels[i]||("线路"+(i+1)),eps:eps};}); // 原序原名,不重排
    const meta=[];const mre=/(导演|主演|类型|地区|年份)[:：]\s*([^<]{1,60})/g;let mm;
    while((mm=mre.exec(html))&&meta.length<5)meta.push(mm[1]+": "+decode(mm[2]));
    let content=meta.join(" ").slice(0,600);
