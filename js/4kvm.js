@@ -10,7 +10,8 @@ const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const DOC_HEADERS = {
     "User-Agent": UA,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8"
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Accept-Encoding": "identity"
 };
 let goodHost = HOSTS[0];
 
@@ -96,20 +97,41 @@ function absUrl(u, host) {
     return host + "/" + u;
 }
 
-/* ---------------- 页面拉取（双域名容错） ---------------- */
+/* ---------------- 页面拉取（备用域名自动测速） ---------------- */
+// www/裸域: 新壳并行竞速硬截止取最快胜出并记住; 旧壳串行短超时逐个试
 async function fetchPage(path, timeoutMs, headers) {
-    const hosts = goodHost === HOSTS[0] ? HOSTS : [HOSTS[1], HOSTS[0]];
+    const budget = timeoutMs || 8000, deadline = Date.now() + budget;
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    async function attempt(host, ms) {
+        const r = await httpFull(host + path, {
+            headers: Object.assign({}, DOC_HEADERS, headers || {}),
+            timeout: ms
+        });
+        if (r.code >= 400) throw new Error("HTTP " + r.code + " " + host);
+        if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length + " " + host);
+        return {html: r.content, host: host};
+    }
+    if (!isLegacy()) {
+        const attempts = hosts.slice(0, 3).map(function (h) { return attempt(h, budget); });
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () { if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); } }, budget);
+            attempts.forEach(function (p) {
+                p.then(function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) { lastErr = e; settled++; if (settled >= attempts.length && !done) { done = true; clearTimeout(timer); resolve({err: lastErr}); } });
+            });
+        });
+        if (winner && winner.html) { goodHost = winner.host; return winner; }
+        throw (winner && winner.err) || new Error("请求失败");
+    }
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
         try {
-            const r = await httpFull(hosts[i] + path, {
-                headers: Object.assign({}, DOC_HEADERS, headers || {}),
-                timeout: timeoutMs || 8000
-            });
-            if (r.code >= 400) throw new Error("HTTP " + r.code);
-            if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
-            goodHost = hosts[i];
-            return {html: r.content, host: hosts[i]};
+            const r = await attempt(hosts[i], Math.max(700, i === 0 ? remain : Math.min(remain, 3500)));
+            goodHost = r.host;
+            return r;
         } catch (e) { lastErr = e; }
     }
     throw lastErr || new Error("请求失败");
@@ -925,7 +947,7 @@ function parseDetail(html, slug, host) {
         if (parts.length) lines.push({name: lineNames[i] || ("线路" + li), url: parts.join("#")});
     });
     if (!lines.length) throw new Error("详情无选集 slug=" + slug + " len=" + html.length);
-    // 线路名去重 + 备用线（同首线,播放失败切备用重试）
+    // 线路顺序/名称照站 episodeManager 原样, 不加备用线; 同名仅加序号防壳合并
     const nameSeen = {};
     lines.forEach(function (l) {
         if (nameSeen[l.name]) l.name = l.name + "(" + (++nameSeen[l.name]) + ")";
@@ -940,8 +962,8 @@ function parseDetail(html, slug, host) {
         vod_actor: metaField(html, "主演").replace(/\s*\/\s*/g, ","),
         vod_content: descM ? decode(descM[1].replace(/<[^>]+>/g, "")) : "",
         vod_remarks: updM ? decode(updM[1]) : "",
-        vod_play_from: lines.map(l => l.name).join("$$$") + "$$$备用",
-        vod_play_url: lines.map(l => l.url).join("$$$") + "$$$" + lines[0].url
+        vod_play_from: lines.map(l => l.name).join("$$$"),
+        vod_play_url: lines.map(l => l.url).join("$$$")
     };
 }
 
@@ -1174,7 +1196,7 @@ const logic = {
             };
         } catch (e) {
             return {parse: 0, jx: 0, url: "",
-                msg: "4K影视播放失败(10s内): " + errText(e) + "，请切备用线路/换源"};
+                msg: "4K影视播放失败(10s内): " + errText(e) + "，请重试/换源"};
         }
     }
 };
