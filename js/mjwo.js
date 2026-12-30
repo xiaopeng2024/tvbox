@@ -2,7 +2,7 @@
 // 大类 美剧/电影/港剧, 类型/年份/状态/排序筛选嵌套(/show/); 电影子类为站点 type slug
 // 站点有 MacGuard 校验: silent/slider 两模式, 运行时过校验存 cookie(__mg_pass)回带
 // 搜索走 /index.php/ajax/suggest; 播放 play页 player_aaaa -> juhe 解析 super.php 多线路探活选线
-import {dual, httpFull} from "../lib/dual.js";
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = ["https://www.mjwo.net", "https://mjwo.net", "https://www.imjw.cc", "https://www.meijuwo.org"];
 const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
@@ -106,33 +106,78 @@ async function passGuard(host, html, timeout) {
     saveCookies(host, r.headers);
     return String(r.content || "").indexOf("\"ok\":true") >= 0 || String(r.content || "").indexOf("\"ok\": true") >= 0;
 }
-async function fetchPage(path, budgetMs, refererPath) {
-    const deadline = Date.now() + (budgetMs || 8000);
-    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
-    const attempts = [];
+// 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+async function raceHosts(hosts, budgetMs, attempt) {
+    const deadline = Date.now() + budgetMs;
+    if (!isLegacy() && hosts.length > 1) {
+        const race = hosts.slice(0, 3);
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () {
+                if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); }
+            }, budgetMs);
+            race.forEach(function (h) {
+                attempt(h, budgetMs).then(
+                    function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) {
+                        lastErr = e; settled++;
+                        if (settled >= race.length && !done) {
+                            done = true; clearTimeout(timer); resolve({err: lastErr});
+                        }
+                    });
+            });
+        });
+        if (winner && !winner.err) return winner;
+        let lastErr = winner && winner.err;
+        for (let i = 3; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 700) break;
+            try { return await attempt(hosts[i], remain); } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error("请求失败");
+    }
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
-        if (remain < 900) break;
-        const t0 = Date.now();
-        try {
-            let r = await rawGet(hosts[i], path, Math.min(remain, 3500), refererPath);
-            for (let g = 0; g < 3 && /浏览器安全校验|滑块校验/.test(r.content || ""); g++) {
-                const ok = await passGuard(hosts[i], r.content, Math.min(3000, deadline - Date.now()));
-                attempts.push(hosts[i].replace("https://", "") + ":guard" + (ok ? "ok" : "fail"));
-                r = await rawGet(hosts[i], path, Math.min(3500, deadline - Date.now()), refererPath);
-            }
-            if (/浏览器安全校验|滑块校验/.test(r.content || "")) throw new Error("安全校验未过");
-            attempts.push(hosts[i].replace("https://", "") + ":" + r.code + "/" + (Date.now() - t0) + "ms");
-            if (r.code >= 400) throw new Error("HTTP " + r.code);
-            if (!r.content || r.content.length < 500) throw new Error("空响应 len=" + (r.content || "").length);
-            goodHost = hosts[i];
-            lastAttempts = attempts.join(" ");
-            return {html: r.content, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+        if (remain < 700) break;
+        const perHost = i === hosts.length - 1 ? remain : Math.min(remain, 3500);
+        try { return await attempt(hosts[i], Math.max(700, perHost)); }
+        catch (e) { lastErr = e; }
     }
-    lastAttempts = attempts.join(" ");
     throw lastErr || new Error("请求失败");
+}
+async function fetchOneHost(host, path, budgetMs, refererPath, attempts) {
+    const deadline = Date.now() + budgetMs;
+    const t0 = Date.now();
+    let r = await rawGet(host, path, Math.min(budgetMs, 3500), refererPath);
+    for (let g = 0; g < 3 && /浏览器安全校验|滑块校验/.test(r.content || ""); g++) {
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
+        const ok = await passGuard(host, r.content, Math.min(3000, remain));
+        attempts.push(host.replace("https://", "") + ":guard" + (ok ? "ok" : "fail"));
+        r = await rawGet(host, path,
+            Math.min(3500, Math.max(700, deadline - Date.now())), refererPath);
+    }
+    if (/浏览器安全校验|滑块校验/.test(r.content || "")) throw new Error("安全校验未过");
+    attempts.push(host.replace("https://", "") + ":" + r.code + "/" + (Date.now() - t0) + "ms");
+    if (r.code >= 400) throw new Error("HTTP " + r.code);
+    if (!r.content || r.content.length < 500) throw new Error("空响应 len=" + (r.content || "").length);
+    return {html: r.content, host: host};
+}
+async function fetchPage(path, budgetMs, refererPath) {
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const attempts = [];
+    try {
+        const out = await raceHosts(hosts, budgetMs || 8000, function (host, ms) {
+            return fetchOneHost(host, path, ms, refererPath, attempts);
+        });
+        goodHost = out.host;
+        lastAttempts = attempts.join(" ");
+        return out;
+    } catch (e) {
+        lastAttempts = attempts.join(" ");
+        throw e;
+    }
 }
 function parseCards(html) {
     const list = [], seen = {};
@@ -182,7 +227,21 @@ const logic = {
             let name = titleM ? decode(titleM[1]).split("-")[0] : ("美剧窝 " + vid);
             const picM = /myui-vodlist__thumb picture"[^>]*>[\s\S]*?data-original="([^"]+)"/.exec(r.html) ||
                 /data-original="([^"]+)"/.exec(r.html);
-            const eps = [], seen = {};
+            // 线路按 sid 首次出现顺序(网站原顺序)分组,线名取站内 tab 原名,不合并成一条
+            const tabs = [];
+            const tabRes = [
+                /<a[^>]+href="#playlist\d+"[^>]*>([\s\S]*?)<\/a>/gi,
+                /data-dropdown-value="([^"]+)"/g,
+                /<a[^>]+data-toggle="tab"[^>]*>([\s\S]*?)<\/a>/gi
+            ];
+            for (let ti = 0; ti < tabRes.length && !tabs.length; ti++) {
+                let tm;
+                while ((tm = tabRes[ti].exec(r.html))) {
+                    const label = stripTags(tm[1]).replace(/\s*\d+\s*$/, "").trim();
+                    if (label && label.length <= 20) tabs.push(label);
+                }
+            }
+            const lines = [], lineBySid = {}, seen = {};
             const epRe = /<a[^>]+href="\/play\/(\d+)-(\d+)-(\d+)\/"[^>]*>([\s\S]*?)<\/a>/gi;
             let em;
             while ((em = epRe.exec(r.html))) {
@@ -192,13 +251,24 @@ const logic = {
                 const epName = stripTags(em[4]);
                 if (!epName || epName === name) continue;
                 seen[key] = 1;
-                eps.push(epName.replace(/[$#]/g, " ") + "$" + vid + "|" + em[2] + "|" + em[3]);
+                if (!lineBySid[em[2]]) {
+                    lineBySid[em[2]] = {name: tabs[lines.length] || ("线路" + (lines.length + 1)), eps: []};
+                    lines.push(lineBySid[em[2]]);
+                }
+                lineBySid[em[2]].eps.push(
+                    epName.replace(/[$#]/g, " ") + "$" + vid + "|" + em[2] + "|" + em[3]);
             }
-            if (!eps.length) throw new Error("详情无选集");
+            if (!lines.length) throw new Error("详情无选集");
+            const seenName = {};
+            lines.forEach(function (l) {
+                if (seenName[l.name]) l.name = l.name + "·备";
+                seenName[l.name] = 1;
+            });
             const descM = /剧情介绍[\s\S]{0,80}?<[^>]+>([\s\S]{0,600}?)<\//.exec(r.html);
             return {list: [{vod_id: vid, vod_name: name, vod_pic: picM ? decode(picM[1]) : "",
                 vod_remarks: "", vod_content: descM ? stripTags(descM[1]).slice(0, 500) : "",
-                vod_play_from: "云播", vod_play_url: eps.join("#")}]};
+                vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
+                vod_play_url: lines.map(function (l) { return l.eps.join("#"); }).join("$$$")}]};
         } catch (e) {
             const d = diagItem("详情", e);
             d.vod_content = d.vod_remarks; d.vod_play_from = "诊断"; d.vod_play_url = "失败$mjwo-diag";
