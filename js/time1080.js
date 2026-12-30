@@ -1,12 +1,15 @@
 // 拾光影视 tv.time1080.xyz TVBox JS 源 v1
 // 首页热榜五频道 电影/电视剧/动漫/综艺/短剧 (api/quark_hot.php, 40条/页, 封面走本站poster_proxy)
 // 搜索聚合双采集源: 巨量(mj, 直链m3u8) + 官采(qilin, 官方平台页走站点解析器jx.lxyy.club嗅探)
-// 热榜条目详情按片名聚合双源同名结果, 巨量直链置顶, 官采备用
+// 热榜条目详情按片名聚合双源同名结果, 线路按聚合接口返回原顺序展示,不置顶
 // 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player≤9.5s
 //       Accept-Encoding identity+乱码省略AE重试 / 旧壳串行新壳并行 / proxy同步恒200 / 无atob
 import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
-const HOST = "https://tv.time1080.xyz";
+// 备用域名核查(2026-12-30): 裸域/www 的 time1080.xyz 均为 nginx 404,公开渠道未见镜像,
+ // 只有 tv 子域可用;保留竞速框架,新增镜像时往 HOSTS 里加即可自动测速
+const HOSTS = ["https://tv.time1080.xyz"];
+let goodHost = HOSTS[0];
 const UA = "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 const PARSER = "https://jx.lxyy.club/index.php?url=";
 let lastAttempts = "";
@@ -60,39 +63,90 @@ function withDeadline(promise, ms, label) {
         setTimeout(function () { reject(new Error(label + "超时" + ms + "ms")); }, ms);
     })]);
 }
-async function fetchJSON(path, budgetMs) {
+// 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+async function raceHosts(hosts, budgetMs, attempt) {
     const deadline = Date.now() + budgetMs;
-    const attempts = [];
+    if (!isLegacy() && hosts.length > 1) {
+        const race = hosts.slice(0, 3);
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () {
+                if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); }
+            }, budgetMs);
+            race.forEach(function (h) {
+                attempt(h, budgetMs).then(
+                    function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) {
+                        lastErr = e; settled++;
+                        if (settled >= race.length && !done) {
+                            done = true; clearTimeout(timer); resolve({err: lastErr});
+                        }
+                    });
+            });
+        });
+        if (winner && !winner.err) return winner;
+        let lastErr = winner && winner.err;
+        for (let i = 3; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 700) break;
+            try { return await attempt(hosts[i], remain); } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error("请求失败");
+    }
+    let lastErr = null;
+    for (let i = 0; i < hosts.length; i++) {
+        const remain = deadline - Date.now();
+        if (remain < 700) break;
+        const perHost = i === hosts.length - 1 ? remain : Math.min(remain, 3500);
+        try { return await attempt(hosts[i], Math.max(700, perHost)); }
+        catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error("请求失败");
+}
+async function fetchJSONOne(host, path, budgetMs, attempts) {
+    const deadline = Date.now() + budgetMs;
     let lastErr = null;
     for (let i = 0; i < 2; i++) {
         const remain = deadline - Date.now();
         if (remain < 600) break;
         const headers = {"User-Agent": UA, "Accept": "application/json,text/plain,*/*",
-            "Accept-Language": "zh-CN,zh;q=0.9", "Referer": HOST + "/"};
+            "Accept-Language": "zh-CN,zh;q=0.9", "Referer": host + "/"};
         if (i === 0) headers["Accept-Encoding"] = "identity";
         const t0 = Date.now();
         try {
             const r = await withDeadline(
-                httpFull(HOST + path, {headers: headers, timeout: remain}), remain, "请求");
-            attempts.push("tv.time1080.xyz:" + r.code + "/" + (Date.now() - t0) + "ms");
+                httpFull(host + path, {headers: headers, timeout: remain}), remain, "请求");
+            attempts.push(host.replace("https://", "") + ":" + r.code + "/" + (Date.now() - t0) + "ms");
             if (r.code >= 400) throw new Error("HTTP " + r.code);
             if (garbled(r.content)) throw new Error("响应乱码(压缩未解)");
-            const j = JSON.parse(r.content);
-            lastAttempts = attempts.join(" ");
-            return j;
+            return {json: JSON.parse(r.content), host: host};
         } catch (e) {
-            attempts.push("tv.time1080.xyz:" + errText(e) + "/" + (Date.now() - t0) + "ms");
+            attempts.push(host.replace("https://", "") + ":" + errText(e) + "/" + (Date.now() - t0) + "ms");
             lastErr = e;
             if (!/乱码/.test(String(e && e.message || e))) break;
         }
     }
-    lastAttempts = attempts.join(" ");
     throw lastErr || new Error("请求失败");
+}
+async function fetchJSON(path, budgetMs) {
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const attempts = [];
+    try {
+        const out = await raceHosts(hosts, budgetMs, function (host, ms) {
+            return fetchJSONOne(host, path, ms, attempts);
+        });
+        goodHost = out.host;
+        lastAttempts = attempts.join(" ");
+        return out.json;
+    } catch (e) {
+        lastAttempts = attempts.join(" ");
+        throw e;
+    }
 }
 function picUrl(p) {
     p = String(p || "").trim();
     if (!p) return "";
-    if (p.indexOf("api/") === 0) return HOST + "/" + p;
+    if (p.indexOf("api/") === 0) return goodHost + "/" + p;
     if (p.indexOf("//") === 0) return "https:" + p;
     if (p.indexOf("http://") === 0) return "https://" + p.slice(7);
     return p;
@@ -112,8 +166,7 @@ function linesFromDetail(d) {
         if (!eps.length) return;
         let gname = GROUP_NAME[String(g.group || "").toLowerCase()] || String(g.group || "");
         if (gname === "线路1") gname = "";
-        lines.push({name: srcName + (gname ? "·" + gname : ""), eps: eps,
-            pri: d.source === "mj" ? 0 : 1});
+        lines.push({name: srcName + (gname ? "·" + gname : ""), eps: eps});
     });
     if (!lines.length && d.play_url) {
         const eps = String(d.play_url).split("#").map(function (part) {
@@ -121,7 +174,7 @@ function linesFromDetail(d) {
             if (i < 0) return "";
             return cleanEp(part.slice(0, i)) + "$" + encodeURIComponent(part.slice(i + 1));
         }).filter(Boolean);
-        if (eps.length) lines.push({name: srcName, eps: eps, pri: d.source === "mj" ? 0 : 1});
+        if (eps.length) lines.push({name: srcName, eps: eps});
     }
     return lines;
 }
@@ -133,8 +186,8 @@ async function fetchDetail(source, id, budgetMs) {
 }
 function buildVod(base, details) {
     let lines = [];
+    // 线路保持聚合接口返回原顺序,不按来源优先级重排
     details.forEach(function (d) { lines = lines.concat(linesFromDetail(d)); });
-    lines.sort(function (a, b) { return a.pri - b.pri; });
     const seen = {};
     lines.forEach(function (l) {
         if (seen[l.name]) l.name += "·备";
@@ -208,10 +261,10 @@ const logic = {
                     return normName(r.name) === normName(name);
                 });
                 const pool = exact.length ? exact : results;
-                const picks = [];
-                ["mj", "qilin"].forEach(function (s) {
-                    const hit = pool.filter(function (r) { return r.source === s; })[0];
-                    if (hit) picks.push(hit);
+                // 每源取首个命中,顺序按接口返回原顺序,不按来源重排
+                const picks = [], pickedSrc = {};
+                pool.forEach(function (r) {
+                    if (!pickedSrc[r.source]) { pickedSrc[r.source] = 1; picks.push(r); }
                 });
                 if (!picks.length) picks.push(pool[0]);
                 let details;
@@ -267,10 +320,10 @@ const logic = {
             if (!/^https?:\/\//i.test(url)) throw new Error("选集id非法");
             if (/\.m3u8(\?|$)/i.test(url) || /\.mp4(\?|$)/i.test(url)) {
                 return {parse: 0, jx: 0, url: url,
-                    header: {"User-Agent": UA, "Referer": HOST + "/"}};
+                    header: {"User-Agent": UA, "Referer": goodHost + "/"}};
             }
             return {parse: 1, jx: 1, url: PARSER + encodeURIComponent(url),
-                header: {"User-Agent": UA, "Referer": HOST + "/"}};
+                header: {"User-Agent": UA, "Referer": goodHost + "/"}};
         } catch (e) {
             return {parse: 0, jx: 0, url: "",
                 msg: "拾光影视播放失败: " + errText(e) + "，请切备用线路/换源"};
