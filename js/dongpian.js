@@ -323,10 +323,10 @@ const logic={
    let lines=[];
    try{
     const first=await api("GET","/v1/playback/resolve/"+encodeURIComponent(eps[0].token)+"?view=compact",null,6000);
-    lines=officialOpts(first);lines.sort(function(a,b){function r(o){const n=String(o.label||o.display_label||"");return /无水印|新浪|芒果|资源/.test(n)?0:/官方/.test(n)?2:1;}return r(a)-r(b);});
+    lines=officialOpts(first); // 线路按网站原序原名展示,不重排(内部探活兜底在playerContent)
    }catch(e){}
    let playFrom,playUrl;
-   if(lines.length>1){
+   if(lines.length>=1){
     const used={};
     playFrom=lines.map(function(o,i){
      let n=String(o.label||o.display_label||o.provider_id||("官方"+(i+1))).replace(/[$#~]/g," ");
