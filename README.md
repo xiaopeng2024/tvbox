@@ -68,3 +68,5 @@ https://testingcf.jsdelivr.net/gh/xiaopeng2024/tvbox@main/config.json
 - `jar/` — 本地 jar 目录（当前未使用）
 
 相对路径相对于 config.json 所在目录，不要单独拷走 config.json。
+
+2026-12-30 全仓审计：多线路源播放线路按网站原布局原序原名展示（删自创排序/备用重复线，内部探活切线保留）；有备用域名的源自动测速选最快（新壳并行竞速硬截止记胜出、旧壳串行短超时）。厂长资源/看片狂人为手动版未改。
