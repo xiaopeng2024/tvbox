@@ -282,28 +282,15 @@ break;
 }
 return {r: r || {code: 0, headers: {}, content: ""}, html: html};
 }
-async function fetchPage(path, validator, preferCc, budgetMs) {
-let hosts;
-if (preferCc) {
-hosts = [HOSTS[0]];
-if (goodHost && goodHost !== HOSTS[0]) hosts.push(goodHost);
-HOSTS.forEach(h => { if (hosts.indexOf(h) < 0) hosts.push(h); });
-} else {
-hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS.slice();
-}
-const errs = [];
-const deadline = Date.now() + (budgetMs || 10000);
-for (let hi = 0; hi < hosts.length; hi++) {
-if (hi > 0 && Date.now() >= deadline - 1200) {
-errs.push("剩余" + (hosts.length - hi) + "镜像跳过");
-break;
-}
-const host = hosts[hi];
+// 单镜像尝试: profile 轮换/CF盾/乱码/validator 校验与原串行逻辑一致,
+// 但不写 goodHost/goodProfile(竞速落败者不得覆盖胜出者), 由调用方落账。
+async function tryHostPage(host, hi, path, validator, deadline) {
 const tag = shortHost(host);
 const profOrder = (host === goodHost)
 ? [goodProfile, (goodProfile + 1) % PROFILES.length]
 : (hi === 0 ? [0, 1, 2] : [0]);
 let lastHostErr = "";
+let exhausted = false;
 for (let oi = 0; oi < profOrder.length; oi++) {
 const pi = profOrder[oi];
 if (oi > 0 && Date.now() >= deadline - 1800) break;
@@ -326,17 +313,83 @@ throw new Error(tag + " CF盾 " + preview(html, res.r.headers));
 if (validator && !validator(html)) {
 throw new Error(tag + " 无有效内容 " + preview(html, res.r.headers));
 }
-goodHost = host;
-goodProfile = pi;
-return {host: host, html: html};
+return {host: host, html: html, profile: pi};
 } catch (e) {
 const m = String(e && e.message || e);
 lastHostErr = m.indexOf(tag) === 0 ? m : (tag + " " + m);
-if (host === goodHost && oi === profOrder.length - 1) goodHost = "";
+exhausted = oi === profOrder.length - 1;
 if (!/HTTP403|CF盾|压缩乱码/i.test(m)) break;
 }
 }
-if (lastHostErr) errs.push(lastHostErr);
+const err = new Error(lastHostErr || (tag + " 请求失败"));
+err.exhaustedProfiles = exhausted;
+throw err;
+}
+async function fetchPage(path, validator, preferCc, budgetMs) {
+let hosts;
+if (preferCc) {
+hosts = [HOSTS[0]];
+if (goodHost && goodHost !== HOSTS[0]) hosts.push(goodHost);
+HOSTS.forEach(h => { if (hosts.indexOf(h) < 0) hosts.push(h); });
+} else {
+hosts = goodHost ? [goodHost].concat(HOSTS.filter(h => h !== goodHost)) : HOSTS.slice();
+}
+const errs = [];
+const budget = budgetMs || 10000;
+const deadline = Date.now() + budget;
+// 备用镜像自动测速仅用于列表/搜索(preferCc=false): 新壳前三镜像
+// (cc/uk/net 起, goodHost 优先)并行竞速硬截止取最快有效页记住胜出,
+// 全败再串行兜底其余镜像; 详情(preferCc, cc 优先)与播放直解的
+// 镜像轮换/重试逻辑不竞速, 保持原串行。旧壳全串行(每跳≤5s,总预算封顶)。
+let startHi = 0;
+if (!isLegacy() && !preferCc) {
+const snapGood = goodHost;
+let goodExhausted = false;
+const attempts = hosts.slice(0, 3).map(function (h, i) {
+return tryHostPage(h, i, path, validator, deadline).catch(function (e) {
+if (h === snapGood && e && e.exhaustedProfiles) goodExhausted = true;
+throw e;
+});
+});
+const winner = await new Promise(function (resolve) {
+let settled = 0, done = false;
+const timer = setTimeout(function () { if (!done) { done = true; resolve({timeout: true}); } }, budget);
+attempts.forEach(function (p) {
+p.then(function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+function (e) {
+errs.push(String(e && e.message || e));
+settled++;
+if (settled >= attempts.length && !done) { done = true; clearTimeout(timer); resolve({err: e}); }
+});
+});
+});
+if (winner && winner.html) {
+goodHost = winner.host;
+goodProfile = winner.profile;
+return {host: winner.host, html: winner.html};
+}
+if (goodExhausted && goodHost === snapGood) goodHost = "";
+if (winner && winner.timeout) {
+errs.push("竞速超时" + budget + "ms");
+throw new Error(errs.join("\n"));
+}
+startHi = 3;
+}
+for (let hi = startHi; hi < hosts.length; hi++) {
+if (hi > 0 && Date.now() >= deadline - 1200) {
+errs.push("剩余" + (hosts.length - hi) + "镜像跳过");
+break;
+}
+const host = hosts[hi];
+try {
+const r = await tryHostPage(host, hi, path, validator, deadline);
+goodHost = r.host;
+goodProfile = r.profile;
+return {host: r.host, html: r.html};
+} catch (e) {
+if (host === goodHost && e && e.exhaustedProfiles) goodHost = "";
+errs.push(String(e && e.message || e));
+}
 }
 throw new Error(errs.join("\n"));
 }
