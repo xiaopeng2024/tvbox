@@ -587,21 +587,25 @@ async function apiPost(path, data, token, deadline) {
     const sig = b64Encode(hmacSha256(HMAC_KEY, utf8Encode(enc)));
     // 壳 req 的 POST 请求体字段是 body（qist 已验证源一致），写 data 会被壳
     // 忽略、发出空 body，接口必失败且被容错吞成空列表——2026-12-29 真机实证。
-    const errs = [];
-    for (let attempt = 0; attempt < HOSTS.length; attempt++) {
-        const remain0 = deadline ? deadline - Date.now() : 8000;
-        if (deadline && remain0 < 800) { errs.push("10s预算耗尽"); break; }
-        const host = HOSTS[attempt]; // 先主域名，失败再切备用域名
+    // 备用域名自动测速: aptv8/aptv.tv 新壳并行竞速硬截止取最快胜出并记住
+    // (hostIdx), 旧壳串行短超时。两域发同一 enc 体, playback.session 的
+    // idempotency_key 在体内故竞速重复提交幂等。
+    const remain0 = deadline ? deadline - Date.now() : 8000;
+    if (deadline && remain0 < 800) throw new Error("10s预算耗尽");
+    const budget = deadline ? Math.max(800, Math.min(4000, remain0)) : 8000;
+    const dl = Date.now() + budget;
+    const hosts = [HOSTS[hostIdx]].concat(HOSTS.filter(function (h) { return h !== HOSTS[hostIdx]; }));
+    async function attempt(host, ms) {
         const headers = {
             "Content-Type": "text/plain",
             "X-Post-Signature": sig,
+            "Accept-Encoding": "identity",
             "Referer": host + "/cinema"
         };
         if (token) headers["Authorization"] = "Bearer " + token;
         try {
             const text = await http(host + "/api" + path, {
-                method: "POST", headers: headers, body: enc,
-                timeout: deadline ? Math.max(800, Math.min(4000, remain0)) : 8000
+                method: "POST", headers: headers, body: enc, timeout: ms
             });
             if (!text || !text.trim()) throw new Error("响应为空");
             let json = null;
@@ -611,13 +615,36 @@ async function apiPost(path, data, token, deadline) {
                 throw new Error("解密/解析失败，响应前40字: " +
                     text.trim().slice(0, 40).replace(/\s+/g, " "));
             }
-            if (json && typeof json.code === "number") { hostIdx = attempt; return json; }
+            if (json && typeof json.code === "number") return {host: host, json: json};
             throw new Error("响应格式异常");
         } catch (e) {
-            errs.push(host.replace("https://", "") + ": " + errText(e));
+            throw new Error(host.replace("https://", "") + ": " + errText(e));
         }
     }
-    throw new Error(errs.join("; "));
+    if (!isLegacy()) {
+        const attempts = hosts.slice(0, 3).map(function (h) { return attempt(h, budget); });
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () { if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); } }, budget);
+            attempts.forEach(function (p) {
+                p.then(function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) { lastErr = e; settled++; if (settled >= attempts.length && !done) { done = true; clearTimeout(timer); resolve({err: lastErr}); } });
+            });
+        });
+        if (winner && winner.json) { hostIdx = HOSTS.indexOf(winner.host); return winner.json; }
+        throw (winner && winner.err) || new Error("请求失败");
+    }
+    const errs = [];
+    for (let i = 0; i < hosts.length; i++) {
+        const remain = dl - Date.now();
+        if (remain < 700) break;
+        try {
+            const r = await attempt(hosts[i], Math.max(700, i === 0 ? remain : Math.min(remain, 3500)));
+            hostIdx = HOSTS.indexOf(r.host);
+            return r.json;
+        } catch (e) { errs.push(errText(e)); }
+    }
+    throw new Error(errs.join("; ") || "请求失败");
 }
 async function tv(operation, params, query, payload, token, deadline) {
     const data = {operation, params: params || {}, query: query || {}};
@@ -839,8 +866,9 @@ const logic = {
                     .map(function (p) { return p.name; }).join(","),
                 vod_content: work.description || "",
                 vod_remarks: work.continuation || work.subtitle || "",
-                vod_play_from: lines.map(function (l) { return l.name; }).join("$$$") + "$$$备用",
-                vod_play_url: lines.map(function () { return epNames.join("#"); }).join("$$$") + "$$$" + epNames.join("#")
+                // 线路顺序/名称照站 playback.lines 原样, 不加备用线
+                vod_play_from: lines.map(function (l) { return l.name; }).join("$$$"),
+                vod_play_url: lines.map(function () { return epNames.join("#"); }).join("$$$")
             }]};
         } catch (e) {
             const d = diagItem("详情", e);
@@ -853,7 +881,7 @@ const logic = {
     async searchContent(wd, quick, pg) {
         const keyword = String(wd || "").trim();
         if (!keyword) return emptyPage(1);
-        // 切源 quickSearch 总预算5s(双域名串行封顶), 失败回空让面板打开
+        // 切源 quickSearch 总预算5s(双域名竞速/旧壳串行封顶), 失败回空让面板打开
         const isQuick = quick === true || quick === 1 || quick === "1" || quick === "true";
         const deadline = Date.now() + 4800;
         try {
@@ -876,7 +904,7 @@ const logic = {
             const data = await tvAuth("playback.session", {}, {}, payload, Date.now() + 9500); // 播放总预算10s
             return {parse: 0, url: data.manifest_url || "",
                 header: {"User-Agent": "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"}};
-        } catch (e) { return {parse: 0, jx: 0, url: "", msg: "苹果影视播放失败(10s内): " + errText(e) + "，请切备用线路/换源"}; }
+        } catch (e) { return {parse: 0, jx: 0, url: "", msg: "苹果影视播放失败(10s内): " + errText(e) + "，请重试/换源"}; }
     }
 };
 
