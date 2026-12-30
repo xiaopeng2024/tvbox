@@ -1,8 +1,8 @@
 // 片库 pianku.online TVBox JS 源 v1
 // /show?kind&sub&genre&area&year&player&sort&page ; /rank?tab&page ; /work/{id} workData多线
 // 播放: /play/{work}/{line}/{ep} 内嵌playback raw_url(自营m3u8直链/官方页解析/资源站embed嗅探)
-// 搜索: /search有真人验证, 用 /api/suggest
-import {dual, httpFull} from "../lib/dual.js";
+// 搜索: /search有真人验证, 用 /api/suggest; 备用 pianku.online 自动测速选最快,线路原序原名
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 const HOSTS=["https://4k01.pianku.online","https://pianku.online"];
 const UA="Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 let goodHost=HOSTS[0],lastAttempts="",lastPlayErr="";
@@ -46,14 +46,28 @@ async function fetchUrl(url,budgetMs){
  return r.content;
 }
 async function fetchPath(path,budgetMs){
- const deadline=Date.now()+(budgetMs||8000);
+ const budget=budgetMs||8000,deadline=Date.now()+budget;
  const hosts=[goodHost].concat(HOSTS.filter(function(h){return h!==goodHost;}));
- let lastErr=null;
- for(let i=0;i<hosts.length;i++){
-  const remain=deadline-Date.now();if(remain<700)break;
-  try{const html=await fetchUrl(hosts[i]+path,Math.max(700,remain));goodHost=hosts[i];return{html:html,host:hosts[i]};}
-  catch(e){lastErr=e;}
+ function attempt(h,ms){return fetchUrl(h+path,ms).then(function(html){return{html:html,host:h};});}
+ // 备用域名自动测速选最快: 新壳并行竞速硬截止记住胜出,竞速全败串行兜底其余; 旧壳同步串行短超时
+ if(!isLegacy()){
+  const raceHosts=hosts.slice(0,3);
+  const attempts=raceHosts.map(function(h){return attempt(h,budget);});
+  const winner=await new Promise(function(resolve){
+   let settled=0,lastErr=null,done=false;
+   const timer=setTimeout(function(){if(!done){done=true;resolve({err:lastErr||new Error("竞速超时")});}},budget);
+   attempts.forEach(function(p){p.then(function(r){if(!done){done=true;clearTimeout(timer);resolve(r);}},
+    function(e){lastErr=e;settled++;if(settled>=attempts.length&&!done){done=true;clearTimeout(timer);resolve({err:lastErr});}});});
+  });
+  if(winner&&winner.html){goodHost=winner.host;return winner;}
+  let lastErr=winner&&winner.err;
+  for(let i=3;i<hosts.length;i++){const remain=deadline-Date.now();if(remain<700)break;
+   try{const r=await attempt(hosts[i],Math.max(700,remain));goodHost=r.host;return r;}catch(e){lastErr=e;}}
+  throw lastErr||new Error("请求失败");
  }
+ let lastErr=null;
+ for(let i=0;i<hosts.length;i++){const remain=deadline-Date.now();if(remain<700)break;
+  try{const r=await attempt(hosts[i],Math.max(700,i===0?remain:Math.min(remain,3500)));goodHost=r.host;return r;}catch(e){lastErr=e;}}
  throw lastErr||new Error("请求失败");
 }
 function parseCards(html,host){
@@ -109,7 +123,7 @@ const logic={
    if(favM){try{const fj=JSON.parse(favM[1]);pic=fj.cover_url||"";remarks=fj.remarks||"";}catch(e){}}
    if(pic.indexOf("http://")===0)pic="https://"+pic.slice(7);
    const descM=/detail-desc">[\s\S]*?<p>([\s\S]*?)<\/p>/.exec(html);
-   const lines=(wd.lines||[]).slice().sort(function(a,b){return (a.official?1:0)-(b.official?1:0);});
+   const lines=wd.lines||[]; // 线路按网站原序原名展示,不重排(official不降后)
    const froms=[],urls=[];
    lines.forEach(function(l){
     const eps=[];let idx=0;
