@@ -1,6 +1,16 @@
 {
   "sites": [
     {
+      "key": "dushe",
+      "name": "毒舌电影",
+      "type": 3,
+      "api": "./js/dushe.js",
+      "searchable": 1,
+      "quickSearch": 1,
+      "filterable": 1,
+      "changeable": 1
+    },
+    {
       "key": "zndy",
       "name": "宅男搜索",
       "type": 3,
