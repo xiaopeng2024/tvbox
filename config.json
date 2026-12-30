@@ -205,7 +205,7 @@
     {
       "name": "直播",
       "type": 0,
-      "url": "http://gh-proxy.org/raw.githubusercontent.com/xiaopeng2024/tvbox/main/live.txt",
+      "url": "https://gh-proxy.org/raw.githubusercontent.com/xiaopeng2024/tvbox/main/live.txt",
       "playerType": 2,
       "timeout": 10,
       "ua": "okHttp/Mod-1.5.0.0"
@@ -213,7 +213,7 @@
     {
       "name": "直播备用",
       "type": 0,
-      "url": "https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@main/live.txt",
+      "url": "https://fastly.jsdelivr.net/gh/xiaopeng2024/tvbox@main/live.txt",
       "playerType": 2
     }
   ]

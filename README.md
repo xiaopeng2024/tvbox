@@ -5,12 +5,14 @@ TVBox / CatVod 配置仓库。
 ## 配置地址（任选其一，优先用镜像）
 
 ```
-https://cdn.jsdelivr.net/gh/xiaopeng2024/tvbox@2c8ff502d20e6ea97ef6004cd351003ab7f68ff2/config.json
-https://gh-proxy.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
-https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
+https://gh-proxy.org/raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
+https://gh.idayer.com/https://raw.githubusercontent.com/xiaopeng2024/tvbox/main/config.json
+https://fastly.jsdelivr.net/gh/xiaopeng2024/tvbox@main/config.json
+https://gcore.jsdelivr.net/gh/xiaopeng2024/tvbox@main/config.json
+https://testingcf.jsdelivr.net/gh/xiaopeng2024/tvbox@main/config.json
 ```
 
-在 TVBox 设置里填上面的地址即可，优先第一条（锁定提交号，内容确定）。`raw.githubusercontent.com` 在国内经常连不上或很慢，会导致「配置解析失败」；jsDelivr 的 `@main` 分支地址和 gh-proxy 都有缓存延迟，gh-proxy 会自动跟随更新、缓存约几分钟。相对路径 `./js/aptv.js`、`./js/cz4k.js` 会在同一镜像下解析。
+2026-12-30 按 dev-sidecar 的镜像测速/备用切换思路实测 24 个 GitHub 加速镜像（config/js/live 三文件状态+md5+耗时）：上面 5 条均 200 且 md5 与仓库一致、相对路径 `./js/*.js` 在同一镜像下解析；`cdn.jsdelivr.net` 在用户网络出现 Connection reset 故不再推荐，statically/ghproxy.net 太慢，mirror.ghproxy.com/hub.gitmirror.com/ghps.cc/gh.ddlc.top/ghfast.top 等当时不可用。`@main`/main 地址自动跟随更新（jsDelivr 有缓存延迟）；要锁定版本把 main 换成提交号。速度为助手出口测得，国内真机以实际为准，哪条拉不到换下一条。
 
 配置带 `sites`（20 个点播源）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
 
