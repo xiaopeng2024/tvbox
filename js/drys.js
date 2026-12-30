@@ -2,7 +2,7 @@
 // WordPress 站: 大类 电影/剧集/动画/综艺/高分经典/纪录片, 地区子类+类型筛选嵌套
 // 播放: 详情选集 -> jdys.neonets.cc iframe 页 AES-CBC 加密配置(密钥/IV 页面公开下发, 运行时解析)
 // 规矩: 静态零请求home/homeVod / pagecount=999 / 诊断项 / search≤4.5s quick回空 / player≤9.5s
-import {dual, httpFull} from "../lib/dual.js";
+import {dual, httpFull, isLegacy} from "../lib/dual.js";
 
 const HOSTS = ["https://www.drys.top", "https://drys.top"];
 const UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
@@ -96,20 +96,54 @@ async function fetchUrl(url, budgetMs, referer) {
     if (!r.content || r.content.length < 200) throw new Error("空响应 len=" + (r.content || "").length);
     return r.content;
 }
-async function fetchPage(path, budgetMs) {
-    const deadline = Date.now() + (budgetMs || 8000);
-    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+// 备用域名自动测速: 新壳并行竞速(硬截止)取最快胜出并记住; 旧壳同步串行短超时逐个试,胜出记住
+async function raceHosts(hosts, budgetMs, attempt) {
+    const deadline = Date.now() + budgetMs;
+    if (!isLegacy() && hosts.length > 1) {
+        const race = hosts.slice(0, 3);
+        const winner = await new Promise(function (resolve) {
+            let settled = 0, lastErr = null, done = false;
+            const timer = setTimeout(function () {
+                if (!done) { done = true; resolve({err: lastErr || new Error("竞速超时")}); }
+            }, budgetMs);
+            race.forEach(function (h) {
+                attempt(h, budgetMs).then(
+                    function (r) { if (!done) { done = true; clearTimeout(timer); resolve(r); } },
+                    function (e) {
+                        lastErr = e; settled++;
+                        if (settled >= race.length && !done) {
+                            done = true; clearTimeout(timer); resolve({err: lastErr});
+                        }
+                    });
+            });
+        });
+        if (winner && !winner.err) return winner;
+        let lastErr = winner && winner.err;
+        for (let i = 3; i < hosts.length; i++) {
+            const remain = deadline - Date.now();
+            if (remain < 700) break;
+            try { return await attempt(hosts[i], remain); } catch (e) { lastErr = e; }
+        }
+        throw lastErr || new Error("请求失败");
+    }
     let lastErr = null;
     for (let i = 0; i < hosts.length; i++) {
         const remain = deadline - Date.now();
         if (remain < 700) break;
-        try {
-            const html = await fetchUrl(hosts[i] + path, Math.max(700, remain), hosts[i] + "/");
-            goodHost = hosts[i];
-            return {html: html, host: hosts[i]};
-        } catch (e) { lastErr = e; }
+        const perHost = i === hosts.length - 1 ? remain : Math.min(remain, 3500);
+        try { return await attempt(hosts[i], Math.max(700, perHost)); }
+        catch (e) { lastErr = e; }
     }
     throw lastErr || new Error("请求失败");
+}
+async function fetchPage(path, budgetMs) {
+    const hosts = [goodHost].concat(HOSTS.filter(function (h) { return h !== goodHost; }));
+    const out = await raceHosts(hosts, budgetMs || 8000, async function (host, ms) {
+        const html = await fetchUrl(host + path, ms, host + "/");
+        return {html: html, host: host};
+    });
+    goodHost = out.host;
+    return out;
 }
 function parseCards(html) {
     const list = [], seen = {};
@@ -263,13 +297,17 @@ function parseDetail(html, vid) {
         eps.push(epName.replace(/[$#]/g, " ").slice(0, 40) + "$" + em[1]);
     }
     const descM = /电影介绍[\s\S]{0,200}?<\/div>([\s\S]{0,800}?)<div/.exec(html);
+    // 站内单线路: 标题取选集框上方 ypxingq_t 原名(在线播放),不另造备用线;
+    // 嗅探兜底移到 playerContent 内部自动切换
+    const btnIdx = html.indexOf("paly_list_btn");
+    const headSeg = btnIdx >= 0 ? html.slice(Math.max(0, btnIdx - 300), btnIdx) : "";
+    const headM = /ypxingq_t[^>]*>([^<]+)</.exec(headSeg);
+    const lineName = headM ? decode(headM[1]) : "在线播放";
     return {
         vod_id: vid, vod_name: name, vod_pic: pic, vod_remarks: "",
         vod_content: descM ? stripTags(descM[1]).slice(0, 500) : "",
-        vod_play_from: "在线播放$$$备用嗅探",
-        vod_play_url: eps.join("#") + "$$$" + eps.map(function (e) {
-            return e.split("$")[0] + "$sniff|" + e.split("$")[1];
-        }).join("#")
+        vod_play_from: lineName,
+        vod_play_url: eps.join("#")
     };
 }
 const logic = {
@@ -327,14 +365,8 @@ const logic = {
     async playerContent(flag, id) {
         try {
             const raw = String(id || "");
-            const sniff = raw.indexOf("sniff|") === 0;
-            const token = sniff ? raw.slice(6) : raw;
+            const token = raw.indexOf("sniff|") === 0 ? raw.slice(6) : raw;
             if (!/^[A-Za-z0-9+/=]+$/.test(token)) throw new Error("选集id非法: " + id);
-            if (sniff) {
-                return {parse: 1, jx: 0,
-                    url: goodHost + "/v_play/" + token + ".html",
-                    header: {"User-Agent": UA, "Referer": goodHost + "/"}};
-            }
             const html = await fetchUrl(
                 "https://jdys.neonets.cc/v_play_iframe/" + token + ".html",
                 9000, goodHost + "/v_play/" + token + ".html");
@@ -350,8 +382,15 @@ const logic = {
             return {parse: 0, jx: 0, url: urlM[1],
                 header: {"User-Agent": UA, "Referer": "https://jdys.neonets.cc/"}};
         } catch (e) {
+            // 内部自动切换: 直链解析失败时回退站点播放页嗅探,不展示额外线路
+            const raw = String(id || "");
+            const token = raw.indexOf("sniff|") === 0 ? raw.slice(6) : raw;
+            if (/^[A-Za-z0-9+/=]+$/.test(token))
+                return {parse: 1, jx: 0,
+                    url: goodHost + "/v_play/" + token + ".html",
+                    header: {"User-Agent": UA, "Referer": goodHost + "/"}};
             return {parse: 0, jx: 0, url: "",
-                msg: "多乐影院播放失败(10s内): " + errText(e) + "，请切备用线路/换源"};
+                msg: "多乐影院播放失败(10s内): " + errText(e) + "，请换源"};
         }
     },
     proxy() {
