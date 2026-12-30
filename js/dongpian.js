@@ -241,6 +241,53 @@ function officialOpts(j){
   return o.url_kind==="resolve_ticket"||String(o.url||"").indexOf("resolve://")===0||/^https?:\/\//.test(String(o.url||""));
  }).filter(function(o){return !(Number(o.minimum_user_level)>0);});
 }
+
+// 播放探活: 解析 master 选含视频轨变体(优先H264), 避开纯音频/HEVC无画; API直链恒parse:0不嗅探
+function absUrl(u,base){if(/^https?:\/\//i.test(u))return u;if(u.indexOf("//")===0)return "https:"+u;
+ const m=/^(https?:\/\/[^\/]+)(\/[^?#]*)?/.exec(base);if(!m)return u;
+ if(u.charAt(0)==="/")return m[1]+u;const dir=(m[2]||"/").replace(/[^\/]*$/,"");return m[1]+dir+u;}
+async function probeStream(url,ms){
+ try{
+  const r=await httpFull(url,{headers:{"User-Agent":UA,"Referer":goodHost+"/","Accept-Encoding":"identity"},timeout:ms||2500});
+  const c=String(r.content||"");
+  if(r.code>=400)return{url:url,score:1,note:"probe"+r.code};
+  if(c.indexOf("#EXTM3U")<0){
+   const m3=/https?:\/\/[^"'\\ ]+\.m3u8[^"'\\ ]*/.exec(c);
+   if(m3)return probeStream(m3[0].replace(/\\u0026/g,"&"),ms);
+   return{url:url,score:2,note:"nonm3u8"};
+  }
+  if(c.indexOf("#EXT-X-STREAM-INF")<0)return{url:url,score:5,note:"media"};
+  const lines=c.split(/\r?\n/),vars=[];
+  for(let i=0;i<lines.length;i++){
+   if(lines[i].indexOf("#EXT-X-STREAM-INF")===0){
+    let u="";for(let k=i+1;k<lines.length;k++){if(lines[k]&&lines[k].charAt(0)!=="#"){u=lines[k].trim();break;}}
+    if(!u)continue;
+    const inf=lines[i],res=/RESOLUTION=(\d+)x(\d+)/.exec(inf),cod=(/CODECS="([^"]+)"/.exec(inf)||[])[1]||"";
+    const h=res?Number(res[2]):0;
+    const isAudio=!res&&!/avc1|hev1|hvc1|vp09|av01/i.test(cod);
+    let score=0;
+    if(!isAudio)score+=10;
+    if(/avc1/i.test(cod))score+=20;else if(/hev1|hvc1/i.test(cod))score+=4;else if(res)score+=12;
+    if(h>=720&&h<=1080)score+=6;else if(h>1080)score+=2;else if(h>0)score+=3;
+    if(/mp4a/i.test(cod))score+=2;
+    vars.push({url:absUrl(u,url),score:score,h:h,cod:cod,audio:isAudio});
+   }
+  }
+  if(!vars.length)return{url:url,score:3,note:"master-novar"};
+  vars.sort(function(a,b){return b.score-a.score;});
+  const best=vars[0];
+  if(best.audio)return{url:url,score:1,note:"audio-only-master"};
+  // 有独立音频轨时回 master 让播放器混流, 但变体已含mp4a则直给变体
+  if(c.indexOf('#EXT-X-MEDIA:TYPE=AUDIO')>=0&&!/mp4a/i.test(best.cod))return{url:url,score:best.score,note:"master-sepaudio"};
+  return{url:best.url,score:best.score,note:"variant "+best.h+"p "+best.cod};
+ }catch(e){return{url:url,score:1,note:"probe-err"};}
+}
+function pickUrl(o){
+ if(!o)return"";
+ const cand=[o.url,o.play_url,o.playUrl,o.m3u8,o.hls_url,o.hlsUrl,o.stream_url,o.streamUrl,o.src,o.file];
+ for(let i=0;i<cand.length;i++){const u=String(cand[i]||"");if(u)return u;}
+ return "";
+}
 const logic={
  async homeContent(){return{class:CLASSES,filters:FILTERS};},
  async homeVideoContent(){return{list:[]};},
@@ -276,7 +323,7 @@ const logic={
    let lines=[];
    try{
     const first=await api("GET","/v1/playback/resolve/"+encodeURIComponent(eps[0].token)+"?view=compact",null,6000);
-    lines=officialOpts(first);
+    lines=officialOpts(first);lines.sort(function(a,b){function r(o){const n=String(o.label||o.display_label||"");return /无水印|新浪|芒果|资源/.test(n)?0:/官方/.test(n)?2:1;}return r(a)-r(b);});
    }catch(e){}
    let playFrom,playUrl;
    if(lines.length>1){
@@ -312,27 +359,33 @@ const logic={
   }catch(e){return isQuick?emptyPage(page):diagPage(page,"搜索",e);}
  },
  async playerContent(flag,id){
+  const deadline=Date.now()+9500;
   try{
    let raw=String(id||"").trim(),idx=null;
    if(raw.indexOf("~")>0){const p=raw.split("~");if(/^\d+$/.test(p[0])){idx=Number(p[0]);raw=p.slice(1).join("~");}}
-   const j=await api("GET","/v1/playback/resolve/"+encodeURIComponent(raw)+"?view=compact",null,6000);
+   const j=await api("GET","/v1/playback/resolve/"+encodeURIComponent(raw)+"?view=compact",null,5000);
    const opts=officialOpts(j);
    const ordered=idx!=null&&opts[idx]?[opts[idx]].concat(opts.filter(function(o,i){return i!==idx;})):opts;
-   let lastErr=null;
-   for(let i=0;i<Math.min(4,ordered.length);i++){
-    let url=String(ordered[i].url||"");
+   let lastErr=null,best=null;
+   for(let i=0;i<ordered.length&&Date.now()<deadline-600;i++){
+    let url=pickUrl(ordered[i]);
     try{
      if(url.indexOf("resolve://")===0||ordered[i].url_kind==="resolve_ticket"){
       const ticket=url.indexOf("resolve://")===0?url.slice(10):url;
-      const r=await api("POST","/v1/playback/resolve-line?view=compact",{ticket:ticket},5000);
-      url=String((r.line||{}).url||"");
+      const r=await api("POST","/v1/playback/resolve-line?view=compact",{ticket:ticket},Math.min(4000,Math.max(800,deadline-Date.now()-800)));
+      url=pickUrl(r.line||r)||pickUrl(r);
      }
-     if(/^https?:\/\//i.test(url)){lastPlayErr="";
-      return{parse:/\.m3u8|\.mp4/i.test(url)?0:1,jx:0,url:url,
-       header:{"User-Agent":UA,"Referer":goodHost+"/"}};}
-     lastErr=new Error("线路地址异常 "+url.slice(0,40));
+     if(!/^https?:\/\//i.test(url)){lastErr=new Error("线路地址异常 "+url.slice(0,40));continue;}
+     url=url.replace(/\\\//g,"/");
+     const remain=deadline-Date.now();
+     const pr=await probeStream(url,Math.min(2500,Math.max(600,remain-500)));
+     const cand={parse:0,jx:0,url:pr.url,header:{"User-Agent":UA,"Referer":goodHost+"/"},score:pr.score};
+     if(!best||cand.score>best.score)best=cand;
+     if(pr.score>=15)break; // H264视频轨确认, 直接播
+     if(i>=5&&best&&best.score>=5)break;
     }catch(e){lastErr=e;}
    }
+   if(best){lastPlayErr="";delete best.score;return best;}
    throw lastErr||new Error("无可用线路(可能需登录/付费)");
   }catch(e){lastPlayErr=errText(e);
    return{parse:0,jx:0,url:"",msg:"懂片帝播放失败(10s内): "+lastPlayErr+"，请切备用线路/换源"};}
