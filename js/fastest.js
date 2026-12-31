@@ -1,5 +1,5 @@
 
-// 自动最快: 分批竞速全部数据源的分类加载, 首个返回真实列表的源胜出并接管
+// 自动最快(轻量版): 只竞速5个可靠快源,避免导入全部20源752KB拖慢启动; 其余源手动切换, 首个返回真实列表的源胜出并接管
 // 分类/搜索/详情/播放/封面代理; 胜出者记10分钟, 失败自动换下一批/下一源。
 // 壳配置没有自动选源字段, 这是源内实现; 显示顺序与各源原文件不变。
 import {dual, isLegacy} from "../lib/dual.js";
@@ -8,23 +8,8 @@ import C1 from "./dushe.js";
 import C2 from "./renren.js";
 import C3 from "./fanqe.js";
 import C4 from "./azj66.js";
-import C5 from "./4kvm.js";
-import C6 from "./nfyingshi.js";
-import C7 from "./drys.js";
-import C8 from "./mjwo.js";
-import C9 from "./jqqzx.js";
-import C10 from "./flixflop.js";
-import C11 from "./pianku.js";
-import C12 from "./time1080.js";
-import C13 from "./zndy.js";
-import C14 from "./ddys.js";
-import C15 from "./kpkuang.js";
-import C16 from "./aimeiju.js";
-import C17 from "./dongpian.js";
-import C18 from "./novipnoad2.js";
-import C19 from "./cz4k.js";
-const SRC=[{key:"aptv",name:"苹果影视",Cls:C0},{key:"dushe",name:"毒舌电影",Cls:C1},{key:"renren",name:"人人视频",Cls:C2},{key:"fanqe",name:"番茄酱影视",Cls:C3},{key:"azj66",name:"爱追剧影视",Cls:C4},{key:"4kvm",name:"4K影视",Cls:C5},{key:"nfyingshi",name:"奈菲影视",Cls:C6},{key:"drys",name:"多乐影院",Cls:C7},{key:"mjwo",name:"美剧窝",Cls:C8},{key:"jqqzx",name:"剧圈圈在线",Cls:C9},{key:"flixflop",name:"飞流视频",Cls:C10},{key:"pianku",name:"片库",Cls:C11},{key:"time1080",name:"拾光影视",Cls:C12},{key:"zndy",name:"宅男搜索",Cls:C13},{key:"ddys",name:"低端影视",Cls:C14},{key:"kpkuang",name:"看片狂人",Cls:C15},{key:"aimeiju",name:"爱美剧",Cls:C16},{key:"dongpian",name:"懂片帝",Cls:C17},{key:"novipnoad2",name:"NO视频",Cls:C18},{key:"cz4k",name:"厂长资源",Cls:C19}];
-const BATCH=5, DEADLINE=4500, TTL=600000;
+const SRC=[{key:"aptv",name:"苹果影视",Cls:C0},{key:"dushe",name:"毒舌电影",Cls:C1},{key:"renren",name:"人人视频",Cls:C2},{key:"fanqe",name:"番茄酱影视",Cls:C3},{key:"azj66",name:"爱追剧影视",Cls:C4}];
+const BATCH=5, DEADLINE=3000, TTL=600000;
 let winner=null, winnerAt=0, raceList=null, raceTid="", lastErr="";
 const apps={};
 function app(s){ if(!apps[s.key]){ try{apps[s.key]=new s.Cls();}catch(e){apps[s.key]=null;} } return apps[s.key]; }

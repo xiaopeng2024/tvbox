@@ -16,7 +16,7 @@
       "type": 3,
       "api": "./js/aimeiju.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -26,7 +26,7 @@
       "type": 3,
       "api": "./js/dongpian.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -36,7 +36,7 @@
       "type": 3,
       "api": "./js/renren.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -46,7 +46,7 @@
       "type": 3,
       "api": "./js/dushe.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -56,7 +56,7 @@
       "type": 3,
       "api": "./js/zndy.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -66,7 +66,7 @@
       "type": 3,
       "api": "./js/pianku.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -76,7 +76,7 @@
       "type": 3,
       "api": "./js/flixflop.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -86,7 +86,7 @@
       "type": 3,
       "api": "./js/jqqzx.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -96,7 +96,7 @@
       "type": 3,
       "api": "./js/mjwo.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -106,7 +106,7 @@
       "type": 3,
       "api": "./js/drys.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -116,7 +116,7 @@
       "type": 3,
       "api": "./js/kpkuang.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -126,7 +126,7 @@
       "type": 3,
       "api": "./js/time1080.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -136,7 +136,7 @@
       "type": 3,
       "api": "./js/ddys.js",
       "searchable": 1,
-      "quickSearch": 1,
+      "quickSearch": 0,
       "filterable": 1,
       "changeable": 1
     },
@@ -146,7 +146,7 @@
       "filterable": 1,
       "key": "azj66",
       "name": "爱追剧影视",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -156,7 +156,7 @@
       "filterable": 1,
       "key": "fanqe",
       "name": "番茄酱影视",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -166,7 +166,7 @@
       "filterable": 1,
       "key": "nfyingshi",
       "name": "奈菲影视",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -176,7 +176,7 @@
       "filterable": 1,
       "key": "4kvm",
       "name": "4K影视",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -186,7 +186,7 @@
       "filterable": 1,
       "key": "novipnoad2",
       "name": "NO视频",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -196,7 +196,7 @@
       "filterable": 1,
       "key": "cz4k",
       "name": "厂长资源",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     },
@@ -206,7 +206,7 @@
       "filterable": 1,
       "key": "aptv",
       "name": "苹果影视",
-      "quickSearch": 1,
+      "quickSearch": 0,
       "searchable": 1,
       "type": 3
     }
