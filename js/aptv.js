@@ -723,8 +723,8 @@ async function paged(key, pg, fetchChunk) {
             const slice = items.slice(Math.max(0, from - start), to - start);
             // 本页+下一页封面并行预取入缓存（不阻塞列表返回），
             // 刷下一页时封面已备好；失败由 proxy 同步拉取兜底。
-            prefetchCovers(coverUrlsOfList(
-                items.slice(Math.max(0, from - start), to - start)));
+            setTimeout(function(){prefetchCovers(coverUrlsOfList(
+                items.slice(Math.max(0, from - start), to - start)));},600);
             const hasMore = start + items.length > to || !!res.has_more;
             return {
                 list: slice, page: page,
