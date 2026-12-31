@@ -14,7 +14,7 @@ https://testingcf.jsdelivr.net/gh/xiaopeng2024/tvbox@main/config.json
 
 2026-12-30 按 dev-sidecar 的镜像测速/备用切换思路实测 24 个 GitHub 加速镜像（config/js/live 三文件状态+md5+耗时）：上面 5 条均 200 且 md5 与仓库一致、相对路径 `./js/*.js` 在同一镜像下解析；`cdn.jsdelivr.net` 在用户网络出现 Connection reset 故不再推荐，statically/ghproxy.net 太慢，mirror.ghproxy.com/hub.gitmirror.com/ghps.cc/gh.ddlc.top/ghfast.top 等当时不可用。`@main`/main 地址自动跟随更新（jsDelivr 有缓存延迟）；要锁定版本把 main 换成提交号。速度为助手出口测得，国内真机以实际为准，哪条拉不到换下一条。
 
-配置带 `sites`（21 个点播源，首位⚡自动最快：分批竞速全部源分类加载、首个返回真实列表者接管分类/搜索/详情/播放，记10分钟、失败自动换源；其余20源顺序不变）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
+配置带 `sites`（21 个点播源，首位⚡自动最快：轻量版只竞速5个可靠快源(导入体积761KB→176KB)分类加载、首个返回真实列表者接管分类/搜索/详情/播放，记10分钟、失败自动换源；其余20源顺序不变）+ `lives`（直播），不带 spider/parses/wallpaper/doh 等字段。
 
 ## 直播（2026-12-30 新增）
 
